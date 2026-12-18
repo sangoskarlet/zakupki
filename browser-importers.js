@@ -157,7 +157,10 @@ function parseSupplierSheet(sheetName, rows, supplierId) {
     } else if (supplierId === 'felisa') {
       offer = makeOffer(row, index, row[2], row[7], row[8], row[0]);
     } else {
-      offer = makeOffer(row, index, row[0], row[3], row[6], null);
+      // В новой выгрузке Хореки добавилась колонка «% НДС», и цена с НДС
+      // переехала из седьмой колонки в девятую. Старый формат тоже поддерживаем.
+      const priceRaw = parsePrice(row[8]) !== null ? row[8] : row[6];
+      offer = makeOffer(row, index, row[0], row[3], priceRaw, null);
     }
     if (offer) offers.push(offer);
   }
@@ -247,6 +250,64 @@ export async function parsePriceWorkbookBuffer(buffer, fileName) {
     });
   }
   return { fileName, fileHash, snapshots, ignoredSheets, orderNames };
+}
+
+/**
+ * Разбирает ZIP с прайсами. Внутри может быть несколько книг разных поставщиков.
+ * Для одного поставщика оставляем самый полный снимок: например, «Эссе Тендер»
+ * (104 позиции) не должен затирать полный прайс (2336 позиций).
+ */
+export async function parsePriceArchiveBuffer(buffer, fileName) {
+  const entries = unzipSync(new Uint8Array(buffer));
+  const members = Object.keys(entries)
+    .filter((name) => {
+      if (name.startsWith('__MACOSX')) return false;
+      if (name.split('/').pop().startsWith('~$')) return false;
+      return /\.(xls|xlsx)$/i.test(name);
+    })
+    .sort();
+  if (!members.length) throw new Error('В ZIP-архиве нет файлов .xls или .xlsx');
+  const snapshotsBySupplier = new Map();
+  const ignoredSheets = [];
+  const orderNames = [];
+  const orderSeen = new Set();
+  for (const member of members) {
+    const innerName = member.split('/').pop();
+    const entry = entries[member];
+    const arrayBuffer = entry.buffer.slice(entry.byteOffset, entry.byteOffset + entry.byteLength);
+    try {
+      const parsed = await parsePriceWorkbookBuffer(arrayBuffer, innerName);
+      for (const snapshot of parsed.snapshots) {
+        const previous = snapshotsBySupplier.get(snapshot.supplierId);
+        if (!previous || snapshot.offers.length > previous.offers.length) {
+          snapshotsBySupplier.set(snapshot.supplierId, snapshot);
+        }
+      }
+      for (const ignored of parsed.ignoredSheets) ignoredSheets.push(`${innerName}: ${ignored}`);
+      for (const name of parsed.orderNames) {
+        const key = normName(name);
+        if (!orderSeen.has(key)) {
+          orderSeen.add(key);
+          orderNames.push(name);
+        }
+      }
+    } catch (error) {
+      ignoredSheets.push(`${innerName}: ${error.message}`);
+    }
+  }
+  return {
+    fileName,
+    isArchive: true,
+    memberCount: members.length,
+    snapshots: [...snapshotsBySupplier.values()],
+    ignoredSheets,
+    orderNames,
+  };
+}
+
+export async function parsePriceSourceBuffer(buffer, fileName) {
+  if (/\.zip$/i.test(fileName)) return parsePriceArchiveBuffer(buffer, fileName);
+  return parsePriceWorkbookBuffer(buffer, fileName);
 }
 
 // ==== Алкоголь: остатки «Бонвин» ====

@@ -1,5 +1,5 @@
 import {
-  parsePriceWorkbookBuffer,
+  parsePriceSourceBuffer,
   parseAlcoholSourceBuffer,
 } from './browser-importers.js';
 import {
@@ -655,7 +655,7 @@ function renderPrices() {
       <div>
         <p class="eyebrow">Папка, за которой следит приложение</p>
         <div class="folder-path-full">${esc(d.priceFolder)}</div>
-        <div class="folder-hint">Поддерживаются .xlsx и .xls · проверка каждые 15 секунд${d.lastPriceScanAt ? ` · последняя: ${formatTime(d.lastPriceScanAt)}` : ''}</div>
+      <div class="folder-hint">Поддерживаются .xlsx, .xls и .zip · проверка каждые 15 секунд${d.lastPriceScanAt ? ` · последняя: ${formatTime(d.lastPriceScanAt)}` : ''}</div>
       </div>
       <div class="folder-actions">
         <button class="btn btn-secondary" data-action="pick-folder" data-kind="prices">${icon('folder')} Выбрать папку</button>
@@ -1550,52 +1550,69 @@ async function scanFolder({ silent = false } = {}) {
       if (!silent) toast('Chrome не получил доступ к папке. Нажмите «Проверить папку» и разрешите чтение.', 'error');
       return false;
     }
-    const files = await listFolderFiles(handle, ['.xlsx', '.xls']);
+    const files = await listFolderFiles(handle, ['.xlsx', '.xls', '.zip']);
     if (!files.length) {
-      if (!silent) toast(`В папке «${handle.name}» нет файлов .xlsx или .xls`, 'error');
+      if (!silent) toast(`В папке «${handle.name}» нет файлов .xlsx, .xls или .zip`, 'error');
       render();
       return false;
     }
-    let processedFiles = 0;
+    let processed = false;
     let catalogAdded = 0;
     const suppliers = new Set();
     const errors = [];
+    const snapshotsBySupplier = new Map();
+    const orderNames = [];
+    const orderSeen = new Set();
     for (const file of files) {
       try {
-        const parsed = await parsePriceWorkbookBuffer(await file.arrayBuffer(), file.name);
-        if (!parsed.snapshots.length) continue;
-        const hasNewSnapshot = parsed.snapshots.some((snapshot) => {
-          const previous = state.data.snapshots[snapshot.supplierId];
-          return !previous || previous.fileHash !== snapshot.fileHash || previous.sheetName !== snapshot.sheetName;
-        });
-        const needCatalog = !state.data.catalog.length && parsed.orderNames.length > 0;
-        if (!hasNewSnapshot && !needCatalog) continue;
-        const response = await api('/api/import/parsed', {
-          method: 'POST',
-          body: {
-            fileName: parsed.fileName,
-            snapshots: parsed.snapshots,
-            orderNames: parsed.orderNames,
-          },
-        });
-        state.data = response.state;
-        processedFiles += 1;
-        catalogAdded += response.catalogAdded || 0;
-        for (const change of response.changes || []) {
-          if (change.status !== 'unchanged') suppliers.add(supplierName(change.supplierId));
+        const parsed = await parsePriceSourceBuffer(await file.arrayBuffer(), file.name);
+        for (const snapshot of parsed.snapshots) {
+          const previous = snapshotsBySupplier.get(snapshot.supplierId);
+          if (!previous || snapshot.offers.length > previous.offers.length) {
+            snapshotsBySupplier.set(snapshot.supplierId, snapshot);
+          }
+        }
+        for (const name of parsed.orderNames || []) {
+          const key = name.toLowerCase();
+          if (!orderSeen.has(key)) {
+            orderSeen.add(key);
+            orderNames.push(name);
+          }
         }
       } catch (error) {
         errors.push(`${file.name}: ${error.message}`);
       }
     }
+    const snapshots = [...snapshotsBySupplier.values()];
+    const hasNewSnapshot = snapshots.some((snapshot) => {
+      const previous = state.data.snapshots[snapshot.supplierId];
+      return !previous || previous.fileHash !== snapshot.fileHash || previous.sheetName !== snapshot.sheetName;
+    });
+    const needCatalog = !state.data.catalog.length && orderNames.length > 0;
+    if (snapshots.length && (hasNewSnapshot || needCatalog)) {
+      const response = await api('/api/import/parsed', {
+        method: 'POST',
+        body: {
+          fileName: files.length === 1 ? files[0].name : `Прайсы из папки «${handle.name}»`,
+          snapshots,
+          orderNames,
+        },
+      });
+      state.data = response.state;
+      processed = hasNewSnapshot || (response.catalogAdded || 0) > 0;
+      catalogAdded = response.catalogAdded || 0;
+      for (const change of response.changes || []) {
+        if (change.status !== 'unchanged') suppliers.add(supplierName(change.supplierId));
+      }
+    }
     render();
-    if (silent) return processedFiles > 0;
+    if (silent) return processed;
     if (errors.length) toast(`Ошибка импорта: ${errors[0]}`, 'error');
-    else if (processedFiles) {
+    else if (processed) {
       toast(`Прайсы обработаны: ${[...suppliers].join(', ') || 'каталог обновлён'}${catalogAdded ? ` · новых товаров: ${catalogAdded}` : ''}`);
     } else if (state.data.catalog.length) toast('Новых прайсов нет — всё уже загружено.');
     else toast(`В папке «${handle.name}» не найдено подходящих прайсов.`, 'error');
-    return processedFiles > 0;
+    return processed;
   } catch (error) {
     if (!silent) toast(error.message, 'error');
     render();

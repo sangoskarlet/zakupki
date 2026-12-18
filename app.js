@@ -1,0 +1,2101 @@
+import {
+  parsePriceWorkbookBuffer,
+  parseAlcoholSourceBuffer,
+} from './browser-importers.js';
+import {
+  loadFolderHandle,
+  saveFolderHandle,
+  ensureFolderPermission,
+  listFolderFiles,
+} from './folder-store.js';
+
+const $ = (selector, root = document) => root.querySelector(selector);
+
+const CLOUD_CONFIG = window.ZAKUPKI_CONFIG || { apiUrl: '' };
+const TOKEN_KEY = 'zakupki_cloud_token_v1';
+let cloudToken = localStorage.getItem(TOKEN_KEY) || '';
+const folderHandles = { prices: null, alcohol: null };
+
+const state = {
+  data: null,
+  view: 'purchase',
+  filter: 'all',
+  search: '',
+  priceQuery: '',
+  alcoholQuery: '',
+  alcoholResults: [],
+  alcoholLoading: false,
+  alcoholError: null,
+  alcoholReq: 0,
+  alcoholManualOpen: false,
+  alcoholMode: 'stock',
+  zakaznikCompany: null,
+  zakaznikSearch: '',
+  zakaznikOnlyFilled: false,
+  modal: null,
+  priceReq: 0,
+  modalReq: 0,
+  toastTimer: null,
+  offerDebounce: null,
+};
+
+const ICONS = {
+  cart: '<path d="M3 4h2l2.4 10.2a2 2 0 0 0 2 1.6h7.9a2 2 0 0 0 2-1.6L21 8H7"/><circle cx="10" cy="20" r="1"/><circle cx="18" cy="20" r="1"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>',
+  wine: '<path d="M8 22h8M7 11h10M12 15v7"/><path d="M12 15a5 5 0 0 0 5-5c0-2-.5-4-2-8H9c-1.5 4-2 6-2 8a5 5 0 0 0 5 5Z"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  refresh: '<path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 8.2A7 7 0 0 1 19 9.5M17.9 15.8A7 7 0 0 1 5 14.5"/>',
+  alert: '<path d="M10.3 3.9 2.5 17.3A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.7L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  leaf: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
+  download: '<path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+};
+
+function icon(name, className = 'icon') {
+  return `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+
+function esc(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+const moneyFormat = new Intl.NumberFormat('ru-RU', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+const moneyFormat2 = new Intl.NumberFormat('ru-RU', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+function money(value) {
+  const number = Number(value) || 0;
+  return moneyFormat.format(number);
+}
+
+function unitPrice(value) {
+  return Number.isInteger(Number(value))
+    ? money(value)
+    : moneyFormat2.format(Number(value));
+}
+
+function shortDate(iso) {
+  if (!iso) return '';
+  const [year, month, day] = iso.split('-');
+  return `${day}.${month}.${year}`;
+}
+
+function shortDayMonth(iso) {
+  if (!iso) return '';
+  const [, month, day] = iso.split('-');
+  return `${day}.${month}`;
+}
+
+function formatDateTitle(isoDate) {
+  const date = new Date(`${isoDate}T12:00:00`);
+  const text = new Intl.DateTimeFormat('ru-RU', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  }).format(date);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function formatTime(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' }).format(date);
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+function supplierById(id) {
+  return state.data.suppliers.find((supplier) => supplier.id === id) || null;
+}
+
+function supplierName(id) {
+  return supplierById(id)?.name || id;
+}
+
+function supplierDot(supplierId) {
+  const supplier = supplierById(supplierId);
+  return `<span class="sup-dot" style="--sup-color:${supplier?.color || '#888'}"></span>`;
+}
+
+function freshnessInfo(snapshot) {
+  if (!snapshot) return { cls: 'neutral', text: 'прайса нет' };
+  const freshness = snapshot.freshness || {};
+  if (freshness.state === 'expired') return { cls: 'bad', text: `просрочен ${freshness.days} дн.` };
+  if (freshness.state === 'stale') return { cls: 'warn', text: `устарел · ${freshness.days} дн.` };
+  if (freshness.state === 'fresh') {
+    return snapshot.validTo
+      ? { cls: 'ok', text: `действует до ${shortDayMonth(snapshot.validTo)}` }
+      : { cls: 'ok', text: `свежий · ${freshness.days} дн.` };
+  }
+  return { cls: 'neutral', text: 'срок не указан' };
+}
+
+function toast(message, kind = 'info') {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = message;
+  el.dataset.kind = kind;
+  el.classList.add('show');
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => el.classList.remove('show'), kind === 'error' ? 6500 : 4200);
+}
+
+async function cloudPost(payload) {
+  if (!CLOUD_CONFIG.apiUrl) throw new Error('В config.js не указан адрес облачного API');
+  let response;
+  try {
+    response = await fetch(CLOUD_CONFIG.apiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      cache: 'no-store',
+    });
+  } catch {
+    throw new Error('Нет связи с облачным сервером. Проверьте интернет и попробуйте ещё раз.');
+  }
+  if (!response.ok) throw new Error(`Сервер ответил ${response.status}`);
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error('Облачный сервер вернул не JSON. Попробуйте обновить страницу.');
+  }
+  return data;
+}
+
+async function api(path, options = {}) {
+  if (!cloudToken) {
+    showLogin();
+    const error = new Error('Требуется вход');
+    error.code = 'AUTH';
+    throw error;
+  }
+  const method = (options.method || 'GET').toUpperCase();
+  let body = {};
+  if (options.body !== undefined) {
+    body = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
+  }
+  const data = await cloudPost({ action: 'api', token: cloudToken, method, path, body });
+  if (!data.ok) {
+    if (data.code === 'AUTH') {
+      cloudToken = '';
+      localStorage.removeItem(TOKEN_KEY);
+      showLogin('Сессия истекла — введите пароль снова.');
+    }
+    const error = new Error(data.error || 'Ошибка облачного сервера');
+    error.code = data.code;
+    throw error;
+  }
+  delete data.ok;
+  return data;
+}
+
+async function loadCloudFolderHandles() {
+  try {
+    folderHandles.prices = await loadFolderHandle('prices');
+    folderHandles.alcohol = await loadFolderHandle('alcohol');
+  } catch {
+    folderHandles.prices = null;
+    folderHandles.alcohol = null;
+  }
+}
+
+function refreshCloudFolderLabels() {
+  state.data.priceFolder = folderHandles.prices
+    ? `Папка: ${folderHandles.prices.name}`
+    : 'Папка не выбрана';
+  state.data.alcoholFolder = folderHandles.alcohol
+    ? `Папка: ${folderHandles.alcohol.name}`
+    : 'Папка не выбрана';
+}
+
+/* ---------- Боковая панель ---------- */
+
+function renderSidebar() {
+  const items = [
+    { id: 'purchase', label: 'Закупка', icon: 'cart' },
+    { id: 'prices', label: 'Прайсы', icon: 'list' },
+    { id: 'alcohol', label: 'Алкоголь', icon: 'wine' },
+  ];
+  const isAlcohol = state.view === 'alcohol';
+  const folder = (isAlcohol ? state.data?.alcoholFolder : state.data?.priceFolder) || '';
+  const visiblePath = folder.replace(/^.*?zakupki[\\/]?/i, 'zakupki\\');
+  $('#sidebar').innerHTML = `
+    <div class="brand">
+      <div class="brand-mark">З</div>
+      <div><strong>Закупки</strong><span>ресторан «Эссе»</span></div>
+    </div>
+    <nav class="nav" aria-label="Разделы">
+      ${items
+        .map(
+          (item) => `
+            <button class="nav-item ${state.view === item.id ? 'active' : ''}" data-nav="${item.id}">
+              ${icon(item.icon)}
+              <span>${item.label}</span>
+            </button>`,
+        )
+        .join('')}
+    </nav>
+    <div class="sidebar-foot">
+      <p class="eyebrow">${isAlcohol ? 'Папка остатков' : 'Папка прайсов'}</p>
+      <button class="folder-path" data-action="copy-path" title="${esc(folder)}">${esc(visiblePath)}</button>
+      <div class="small">${isAlcohol ? 'Выбранная папка на этом ПК. Остатки — по кнопке «Проверить папку».' : 'Выбранная папка на этом ПК. Прайсы — по кнопке «Проверить папку».'}</div>
+    </div>`;
+}
+
+/* ---------- Закупка ---------- */
+
+function supplierCard(supplier) {
+  const snapshot = state.data.snapshots[supplier.id];
+  const info = state.data.plan.supplierTotals[supplier.id];
+  if (!snapshot) {
+    return `
+      <article class="supplier-card" style="--sup-color:${supplier.color}">
+        <div class="supplier-head">
+          <div class="supplier-ident">
+            <div class="supplier-badge">${esc(supplier.shortName)}</div>
+            <div><div class="supplier-name">${esc(supplier.name)}</div><div class="supplier-date">прайс ещё не загружен</div></div>
+          </div>
+          <span class="chip neutral">нет прайса</span>
+        </div>
+        <p class="supplier-empty">Положите файл поставщика в папку прайсов.</p>
+        <div class="supplier-terms">${esc(supplier.terms)}</div>
+      </article>`;
+  }
+  const fresh = freshnessInfo(snapshot);
+  const percent = Math.min(100, Math.round((info.total / info.minAmount) * 100));
+  let stateText;
+  if (!info.used) stateText = `<span class="muted">Пока ничего не выбрано</span><span class="muted">минимум ${money(info.minAmount)} ₽</span>`;
+  else if (info.reached) stateText = `<span class="reached-text">${icon('check')} Минимум достигнут</span><span class="muted">${money(info.total)} / ${money(info.minAmount)} ₽</span>`;
+  else stateText = `<span class="shortfall-text">Добрать ${money(Math.ceil(info.shortfall))} ₽</span><span class="muted">${money(info.total)} / ${money(info.minAmount)} ₽</span>`;
+  return `
+    <article class="supplier-card ${info.reached ? 'reached' : ''}" style="--sup-color:${supplier.color}">
+      <div class="supplier-head">
+        <div class="supplier-ident">
+          <div class="supplier-badge">${esc(supplier.shortName)}</div>
+          <div>
+            <div class="supplier-name">${esc(supplier.name)}</div>
+            <div class="supplier-date">прайс от ${esc(snapshot.dateText || shortDate(snapshot.validFrom))} · ${esc(supplier.terms)}</div>
+          </div>
+        </div>
+        <span class="chip ${fresh.cls}">${esc(fresh.text)}</span>
+      </div>
+      <div class="supplier-money"><strong>${money(info.total)}</strong><span>₽ в текущей заявке</span></div>
+      <div class="progress" aria-hidden="true"><div style="width:${percent}%"></div></div>
+      <div class="supplier-state">${stateText}</div>
+    </article>`;
+}
+
+function supplierOptions(row) {
+  const selected = row.requestedSupplierId || 'auto';
+  if (!row.linkedSuppliers.length) {
+    return `<option value="auto" selected>Нет в прайсах</option>`;
+  }
+  let html = `<option value="auto" ${selected === 'auto' ? 'selected' : ''}>Авто · ${esc(supplierName(row.cheapestSupplierId))}</option>`;
+  for (const supplier of state.data.suppliers) {
+    const offer = row.offers[supplier.id];
+    if (!offer) continue;
+    html += `<option value="${supplier.id}" ${selected === supplier.id ? 'selected' : ''}>${esc(supplier.name)} · ${unitPrice(offer.price)} ₽/${esc(offer.unit)}</option>`;
+  }
+  if (selected !== 'auto' && !row.offers[selected]) {
+    html += `<option value="${selected}" selected>${esc(supplierName(selected))} — нет предложения</option>`;
+  }
+  return html;
+}
+
+function requestRow(row) {
+  const hasQty = row.qty > 0;
+  const hasError = hasQty && !row.resolvedSupplierId;
+  const linkedCount = row.linkedSuppliers.length;
+  const unit = row.unit || row.offers[row.cheapestSupplierId]?.unit || '';
+  const search = row.name.toLowerCase().replace(/ё/g, 'е');
+  let sub;
+  if (!linkedCount) sub = '<span class="warn-text">Не сопоставлено с прайсами</span>';
+  else if (linkedCount < state.data.suppliers.length) sub = `Есть у ${linkedCount} из ${state.data.suppliers.length} поставщиков`;
+  else sub = 'Есть у всех трёх поставщиков';
+  return `
+    <tr data-product-id="${esc(row.productId)}" data-qty="${row.qty}" data-linked="${linkedCount ? '1' : '0'}" data-search="${esc(search)}" class="${hasQty ? 'has-qty' : ''} ${hasError ? 'has-error' : ''}">
+      <td>
+        <div class="product-name">${esc(row.name)}</div>
+        <div class="product-sub"><span>${unit ? `Ед.: ${esc(unit)}` : 'единица не определена'}</span><span class="dot"></span>${sub}</div>
+      </td>
+      <td class="col-qty">
+        <input class="qty-input" data-qty-input type="number" min="0" step="any" inputmode="decimal" value="${row.qty > 0 ? row.qty : ''}" placeholder="0" aria-label="Количество: ${esc(row.name)}">
+      </td>
+      <td class="col-supplier">
+        <select class="supplier-select" data-supplier-select aria-label="Поставщик: ${esc(row.name)}" ${linkedCount ? '' : 'disabled'}>${supplierOptions(row)}</select>
+      </td>
+      <td class="col-price">
+        ${row.price !== null ? `<div class="price-value">${unitPrice(row.price)} ₽</div><span class="price-unit">за ${esc(unit)}</span>` : '<span class="muted">—</span>'}
+      </td>
+      <td class="col-total">${hasQty ? `<span class="line-total">${money(row.lineTotal)} ₽</span>` : '<span class="muted">—</span>'}</td>
+      <td class="col-action"><button class="btn-link" data-action="match" data-product-id="${esc(row.productId)}">${linkedCount ? 'Изменить' : 'Сопоставить'}</button></td>
+    </tr>`;
+}
+
+function photoStrip(photos) {
+  if (!photos.length) return '';
+  return `
+    <div class="photos-strip">
+      <div class="photos-strip-head">
+        <div><strong>Фото заявки</strong> <span class="muted small">· ${photos.length} шт. сохранено в локальной папке</span></div>
+        <span class="chip neutral">распознавание — следующий этап</span>
+      </div>
+      <div class="photos-list">
+        ${photos
+          .map(
+            (photo) => `
+              <div class="photo-card">
+                <img src="/api/photos/${encodeURIComponent(photo.storedName)}" alt="Фото заявки" loading="lazy">
+                <div><div class="photo-name" title="${esc(photo.originalName)}">${esc(photo.originalName)}</div><div class="photo-meta">${formatDateTime(photo.uploadedAt)}</div></div>
+                <button class="photo-remove" data-action="remove-photo" data-photo-id="${esc(photo.id)}" aria-label="Удалить фото" title="Удалить фото">×</button>
+              </div>`,
+          )
+          .join('')}
+      </div>
+    </div>`;
+}
+
+function renderPurchase() {
+  const d = state.data;
+  const plan = d.plan;
+  const rows = plan.rows;
+  const withQty = rows.filter((row) => row.qty > 0).length;
+  const unmatched = rows.filter((row) => !row.linkedSuppliers.length).length;
+  const staleCount = Object.values(d.snapshots).filter((snapshot) =>
+    ['expired', 'stale'].includes(snapshot.freshness?.state),
+  ).length;
+  const issues = plan.issues
+    .map((issue) => `<span class="chip ${issue.type === 'minimum' ? 'warn' : 'bad'}">${esc(issue.message)}</span>`)
+    .join('');
+  let summary;
+  if (!plan.activeCount) summary = '<span class="chip neutral">Введите количества — итог посчитается сам</span>';
+  else if (plan.status === 'ready') summary = `<span class="chip ok">${icon('check')} Все минимумы соблюдены</span>`;
+  else summary = issues;
+
+  let html = `
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">${esc(formatDateTitle(d.today))}</p>
+        <h1>Закупка на неделю</h1>
+      </div>
+      <div class="topbar-actions"></div>
+    </header>`;
+
+  if (d.lastLoadError) {
+    html += `<div class="notice">${icon('alert')}<div><strong>Хранилище пришлось пересоздать.</strong> ${esc(d.lastLoadError)}</div></div>`;
+  }
+  if (staleCount && Object.keys(d.snapshots).length) {
+    html += `<div class="notice">${icon('alert')}<div><strong>Цены требуют проверки.</strong> В ${staleCount} из ${Object.keys(d.snapshots).length} прайсов срок действия уже прошёл или ценам больше недели. Карточки поставщиков показывают даты — добавьте свежие файлы в папку прайсов.</div></div>`;
+  }
+
+  if (!d.catalog.length) {
+    html += `
+      <div class="empty-panel">
+        <h3>Начнём с прайсов</h3>
+        <p>Положите в папку прайсов книгу Excel с листами поставщиков и листом «Заказ». Приложение разберёт её и создаст список позиций для закупки.</p>
+        <div class="topbar-actions" style="padding-top:0;justify-content:center">
+          <button class="btn btn-secondary" data-action="pick-folder" data-kind="prices">${icon('folder')} Выбрать папку</button>
+          <button class="btn btn-secondary" data-action="scan">${icon('refresh')} Проверить папку</button>
+        </div>
+      </div>`;
+    return html;
+  }
+
+  html += photoStrip(d.request.photos || []);
+  html += `<div class="supplier-grid">${d.suppliers.map((supplier) => supplierCard(supplier)).join('')}</div>`;
+
+  html += `
+    <div class="section-head">
+      <div><p class="eyebrow">Текущая заявка</p><h2 class="section-title">Позиции кухни</h2></div>
+      <button class="btn btn-secondary" data-action="suggest">${icon('sliders')} Подобрать распределение</button>
+    </div>
+    <div class="toolbar">
+      <div class="filters" role="group" aria-label="Фильтр позиций">
+        <button class="filter-btn ${state.filter === 'all' ? 'active' : ''}" data-filter="all">Все <span class="count">${rows.length}</span></button>
+        <button class="filter-btn ${state.filter === 'qty' ? 'active' : ''}" data-filter="qty">С количеством <span class="count">${withQty}</span></button>
+        <button class="filter-btn ${state.filter === 'unmatched' ? 'active' : ''}" data-filter="unmatched">Без цены <span class="count">${unmatched}</span></button>
+      </div>
+      <div class="toolbar-spacer"></div>
+      <div class="search-wrap">
+        ${icon('search')}
+        <input class="search-input" id="request-search" type="search" placeholder="Найти товар в заявке" value="${esc(state.search)}" autocomplete="off">
+      </div>
+    </div>
+    <div class="table-card">
+      <table class="request-table" id="request-table">
+        <thead>
+          <tr>
+            <th>Товар</th>
+            <th class="col-qty">Кол-во</th>
+            <th class="col-supplier">Поставщик</th>
+            <th class="col-price">Цена</th>
+            <th class="col-total">Сумма</th>
+            <th class="col-action"><span class="sr-only">Действие</span></th>
+          </tr>
+        </thead>
+        <tbody>${rows.map(requestRow).join('')}</tbody>
+      </table>
+      <div class="table-empty" id="table-no-matches" hidden><strong>Ничего не найдено</strong>Измените фильтр или поисковый запрос.</div>
+      <div class="summary-row">
+        <div class="summary-total"><span>Итого по заявке</span><strong>${money(plan.total)} ₽</strong></div>
+        <div class="summary-issues">${summary}</div>
+      </div>
+    </div>`;
+  return html;
+}
+
+function applyPurchaseFilters() {
+  if (state.view !== 'purchase') return;
+  const query = state.search.trim().toLowerCase().replace(/ё/g, 'е');
+  let visible = 0;
+  for (const row of document.querySelectorAll('#request-table tbody tr')) {
+    const hasQty = Number(row.dataset.qty) > 0;
+    const linked = row.dataset.linked === '1';
+    let show = state.filter === 'all' || (state.filter === 'qty' && hasQty) || (state.filter === 'unmatched' && !linked);
+    if (show && query) show = (row.dataset.search || '').includes(query);
+    row.classList.toggle('is-hidden', !show);
+    if (show) visible += 1;
+  }
+  const noMatches = $('#table-no-matches');
+  if (noMatches) noMatches.hidden = visible !== 0;
+}
+
+/* ---------- Прайсы ---------- */
+
+function renderPrices() {
+  const d = state.data;
+  const sources = d.suppliers
+    .map((supplier) => {
+      const snapshot = d.snapshots[supplier.id];
+      if (!snapshot) {
+        return `
+          <article class="price-source-card" style="--sup-color:${supplier.color}">
+            <div class="supplier-ident"><div class="supplier-badge">${esc(supplier.shortName)}</div><div><div class="supplier-name">${esc(supplier.name)}</div><div class="supplier-date">прайс ещё не загружен</div></div></div>
+            <div class="supplier-terms">${esc(supplier.terms)}</div>
+          </article>`;
+      }
+      const fresh = freshnessInfo(snapshot);
+      const units = Object.entries(snapshot.units || {})
+        .map(([unit, count]) => `<span class="chip neutral">${esc(unit || 'без ед.')} · ${count}</span>`)
+        .join('');
+      return `
+        <article class="price-source-card" style="--sup-color:${supplier.color}">
+          <div class="supplier-head">
+            <div class="supplier-ident"><div class="supplier-badge">${esc(supplier.shortName)}</div><div><div class="supplier-name">${esc(supplier.name)}</div><div class="supplier-date">прайс от ${esc(snapshot.dateText || shortDate(snapshot.validFrom))}</div></div></div>
+            <span class="chip ${fresh.cls}">${esc(fresh.text)}</span>
+          </div>
+          <div class="price-source-meta"><span class="chip neutral">${snapshot.offerCount} позиций</span>${units}</div>
+          <div class="price-source-file">Файл: ${esc(snapshot.fileName)} · лист «${esc(snapshot.sheetName)}» · загружен ${formatDateTime(snapshot.importedAt)}</div>
+          <div class="supplier-terms">${esc(supplier.terms)}</div>
+        </article>`;
+    })
+    .join('');
+
+  const logRows = d.imports
+    .filter((entry) => entry.status !== 'unchanged')
+    .slice(0, 8)
+    .map((entry) => {
+      const label =
+        entry.status === 'error'
+          ? `ошибка: ${entry.error}`
+          : entry.status === 'imported'
+            ? 'загружен'
+            : entry.status === 'updated'
+              ? 'обновлён'
+              : entry.status;
+      return `<div class="log-row"><span class="log-time">${formatDateTime(entry.at)}</span><span class="log-file">${esc(entry.fileName)}</span><span class="log-status ${entry.status === 'error' ? 'error' : ''}">${esc(label)}${entry.offers ? ` · ${entry.offers} поз.` : ''}</span></div>`;
+    })
+    .join('');
+
+  return `
+    <header class="topbar">
+      <div><p class="eyebrow">Локальные файлы</p><h1>Прайсы поставщиков</h1></div>
+    </header>
+    <div class="folder-card">
+      <div>
+        <p class="eyebrow">Папка, за которой следит приложение</p>
+        <div class="folder-path-full">${esc(d.priceFolder)}</div>
+        <div class="folder-hint">Поддерживаются .xlsx и .xls · проверка каждые 15 секунд${d.lastPriceScanAt ? ` · последняя: ${formatTime(d.lastPriceScanAt)}` : ''}</div>
+      </div>
+      <div class="folder-actions">
+        <button class="btn btn-secondary" data-action="pick-folder" data-kind="prices">${icon('folder')} Выбрать папку</button>
+        <button class="btn btn-secondary" data-action="scan">${icon('refresh')} Проверить папку</button>
+      </div>
+    </div>
+    <div class="price-source-grid">${sources}</div>
+    <div class="search-card">
+      <div class="section-head">
+        <div><p class="eyebrow">Поиск по загруженным прайсам</p><h2 class="section-title">Найти товар у поставщиков</h2></div>
+      </div>
+      <div class="search-big">${icon('search')}<input id="price-search" type="search" placeholder="Например: лук репчатый" value="${esc(state.priceQuery)}" autocomplete="off" aria-label="Поиск по прайсам"></div>
+      <div id="price-results" class="search-results"></div>
+    </div>
+    <div class="section-head"><div><p class="eyebrow">Что происходило с файлами</p><h2 class="section-title">Журнал импорта</h2></div></div>
+    <div class="import-log">${logRows || '<div class="search-hint">Пока нет записей.</div>'}</div>`;
+}
+
+function renderPriceResults(data) {
+  const root = $('#price-results');
+  if (!root) return;
+  if (!data) {
+    root.innerHTML = '<div class="search-hint">Введите название товара, чтобы найти его во всех трёх прайсах.</div>';
+    return;
+  }
+  if (!data.results.length) {
+    root.innerHTML = '<div class="search-hint">Совпадений нет. Попробуйте другое написание.</div>';
+    return;
+  }
+  root.innerHTML = `
+    <div class="search-summary">Найдено: ${data.results.length}</div>
+    ${data.results
+      .map((entry) => {
+        const supplier = supplierById(entry.supplierId);
+        return `
+          <div class="offer-row" style="--sup-color:${supplier?.color || '#888'}">
+            <div class="offer-sup">${supplierDot(entry.supplierId)}${esc(supplier?.name || entry.supplierId)}</div>
+            <div><div class="offer-name">${esc(entry.offer.name)}</div>${entry.offer.article ? `<div class="product-sub">Артикул ${esc(entry.offer.article)}</div>` : ''}</div>
+            <div class="offer-unit">${esc(entry.offer.unit || '—')}</div>
+            <div class="offer-price">${unitPrice(entry.offer.price)} ₽</div>
+          </div>`;
+      })
+      .join('')}`;
+}
+
+async function loadPriceSearch() {
+  const root = $('#price-results');
+  if (!root) return;
+  const query = state.priceQuery.trim();
+  if (!query) {
+    renderPriceResults(null);
+    return;
+  }
+  const requestId = ++state.priceReq;
+  root.innerHTML = '<div class="search-hint">Ищем в прайсах…</div>';
+  try {
+    const data = await api(`/api/offers/search?q=${encodeURIComponent(query)}&limit=60`);
+    if (requestId !== state.priceReq) return;
+    if ($('#price-results')) renderPriceResults(data);
+  } catch (error) {
+    if (requestId === state.priceReq && $('#price-results')) {
+      $('#price-results').innerHTML = `<div class="modal-message">${esc(error.message)}</div>`;
+    }
+  }
+}
+
+/* ---------- Алкоголь ---------- */
+
+function renderStockAlcohol() {
+  const d = state.data;
+  const a = d.alcohol;
+  const header = `
+    <header class="topbar">
+      <div><p class="eyebrow">Ежедневные остатки склада</p><h1>Алкоголь</h1></div>
+      <div class="topbar-actions">
+        <button class="btn btn-secondary" data-action="pick-folder" data-kind="alcohol">${icon('folder')} Выбрать папку</button>
+        <button class="btn btn-secondary" data-action="alcohol-scan">${icon('refresh')} Проверить папку</button>
+      </div>
+    </header>${renderAlcoholTabs()}`;
+  if (!a.stock) {
+    return `${header}
+      <div class="empty-panel">
+        <h3>Положите выгрузку остатков в папку</h3>
+        <p>Подойдёт ZIP из письма «Остатки Бонвин» или отдельный файл .xls / .xlsx. Приложение проверяет папку каждые 15 секунд.</p>
+        <p class="folder-inline">${esc(d.alcoholFolder)}</p>
+        <div class="topbar-actions" style="padding-top:0;justify-content:center">
+          <button class="btn btn-secondary" data-action="pick-folder" data-kind="alcohol">${icon('folder')} Выбрать папку</button>
+          <button class="btn btn-secondary" data-action="alcohol-scan">${icon('refresh')} Проверить папку</button>
+        </div>
+      </div>`;
+  }
+  const stock = a.stock;
+  const diff = daysDifference(stock.stockDate, d.today);
+  let fresh;
+  if (diff === null) fresh = { cls: 'neutral', text: 'дата не указана' };
+  else if (diff <= 0) fresh = { cls: 'ok', text: 'остатки на сегодня' };
+  else if (diff === 1) fresh = { cls: 'warn', text: 'остатки от вчера' };
+  else fresh = { cls: 'bad', text: `остаткам ${diff} дн.` };
+  const lastImport = d.imports.find((entry) => entry.kind === 'alcohol');
+  const lastError = lastImport?.status === 'error' ? lastImport : null;
+  const summary = a.summary;
+  const canExport = summary.positions > 0 && summary.overStock === 0;
+  const draftRows = a.draftLines.length
+    ? a.draftLines
+        .map(
+          (line) => `
+            <tr data-alcohol-row="${esc(line.articleKey)}" class="${line.overStock ? 'has-error' : ''}">
+              <td><div class="product-name">${esc(line.name)}</div>${line.overStock ? `<div class="product-sub"><span class="warn-text">Больше, чем свободно: ${line.stock} шт.</span></div>` : ''}</td>
+              <td class="alcohol-article">${esc(line.article)}</td>
+              <td class="alcohol-stock-cell">${line.stock}</td>
+              <td class="col-qty"><input class="qty-input" data-alcohol-qty type="number" min="0" max="${line.stock}" step="1" inputmode="numeric" value="${line.qty}" aria-label="Количество: ${esc(line.name)}"></td>
+              <td class="col-action"><button class="btn-link" data-action="alcohol-remove" data-article-key="${esc(line.articleKey)}">Убрать</button></td>
+            </tr>`,
+        )
+        .join('')
+    : '';
+  const manualRows = (a.manualLines || [])
+    .map(
+      (line) => `
+        <tr data-manual-row="${esc(line.id)}" class="manual-draft-row">
+          <td><div class="product-name">${esc(line.name)}</div><div class="product-sub"><span class="chip neutral">вручную</span>${line.article ? '' : '<span>без артикула</span>'}</div></td>
+          <td class="alcohol-article">${line.article ? esc(line.article) : '<span class="muted">—</span>'}</td>
+          <td class="alcohol-stock-cell"><span class="muted">—</span></td>
+          <td class="col-qty"><input class="qty-input" data-manual-qty type="number" min="1" step="1" inputmode="numeric" value="${line.qty}" aria-label="Количество: ${esc(line.name)}"></td>
+          <td class="col-action"><button class="btn-link" data-action="alcohol-manual-remove" data-manual-id="${esc(line.id)}">Убрать</button></td>
+        </tr>`,
+    )
+    .join('');
+  const allDraftRows = draftRows + manualRows;
+  const manualForm = state.alcoholManualOpen
+    ? `
+      <div class="manual-form" id="alcohol-manual-form">
+        <div class="manual-form-head"><strong>Позиция вручную</strong><span class="muted small">например, «Кока-кола ж/б китай» — её нет в остатках с артикулом</span></div>
+        <div class="manual-fields">
+          <label class="manual-field manual-field-wide"><span>Наименование</span><input id="manual-name" type="text" maxlength="300" placeholder="Название для поставщика" autocomplete="off"></label>
+          <label class="manual-field"><span>Артикул <em>необязательно</em></span><input id="manual-article" type="text" maxlength="80" placeholder="если есть" autocomplete="off"></label>
+          <label class="manual-field manual-field-qty"><span>Количество</span><input id="manual-qty" type="number" min="1" step="1" value="1" inputmode="numeric"></label>
+          <button class="btn btn-primary btn-small" data-action="alcohol-manual-add">Добавить</button>
+          <button class="btn btn-ghost btn-small" data-action="alcohol-manual-toggle">Отмена</button>
+        </div>
+      </div>`
+    : '';
+  const exportStatus = !summary.positions
+    ? '<span class="chip neutral">Заказ пока пуст</span>'
+    : summary.overStock
+      ? `<span class="chip bad">Превышен остаток: ${summary.overStock} поз.</span>`
+      : '<span class="chip ok">Можно формировать файл</span>';
+  return `${header}
+    ${lastError ? `<div class="notice">${icon('alert')}<div><strong>Последний файл остатков не разобран.</strong> ${esc(lastError.fileName)}: ${esc(lastError.error)}</div></div>` : ''}
+    <div class="alcohol-hero">
+      <div>
+        <p class="eyebrow">Последние остатки «Бонвин»</p>
+        <div class="alcohol-date">${esc(stock.stockDateLabel)}</div>
+        <p class="alcohol-sub">${stock.itemCount} позиций с артикулом · файл «${esc(stock.sourceFileName)}»</p>
+      </div>
+      <div class="alcohol-hero-side">
+        <span class="chip ${fresh.cls}">${esc(fresh.text)}</span>
+        <div class="alcohol-folder" title="${esc(d.alcoholFolder)}">${esc(d.alcoholFolder)}</div>
+      </div>
+    </div>
+    <div class="search-card alcohol-search-card">
+      <div class="section-head">
+        <div><p class="eyebrow">Шаг 1</p><h2 class="section-title">Найти напиток или артикул</h2></div>
+      </div>
+      <div class="search-big">${icon('search')}<input id="alcohol-search" type="search" placeholder="Например: Просекко, виски или 00121143" value="${esc(state.alcoholQuery)}" autocomplete="off" aria-label="Поиск по остаткам алкоголя"></div>
+      <div id="alcohol-results" class="alcohol-results">${alcoholResultsMarkup()}</div>
+    </div>
+    <div class="section-head alcohol-draft-head">
+      <div><p class="eyebrow">Шаг 2</p><h2 class="section-title">Заказ к отправке</h2></div>
+      <div class="alcohol-actions">
+        ${a.lastExport ? `<a class="btn btn-secondary" href="/api/alcohol/download?ts=${Date.now()}">${icon('download')} Скачать последний файл</a>` : ''}
+        <button class="btn btn-primary" data-action="alcohol-export" ${canExport ? '' : 'disabled'}>${icon('download')} Скачать Excel для письма</button>
+        <button class="btn btn-ghost" data-action="alcohol-manual-toggle">+ Добавить вручную</button>
+        <button class="btn btn-ghost" data-action="alcohol-clear" ${summary.positions ? '' : 'disabled'}>Очистить</button>
+      </div>
+    </div>
+    ${manualForm}
+    <div class="table-card">
+      ${allDraftRows
+        ? `<table class="alcohol-table">
+            <thead><tr><th>Наименование</th><th>Артикул</th><th>Свободно</th><th>Количество</th><th><span class="sr-only">Действие</span></th></tr></thead>
+            <tbody>${allDraftRows}</tbody>
+          </table>`
+        : `<div class="table-empty"><strong>Заказ пока пуст</strong>Найдите напиток выше и нажмите «В заказ». Здесь появятся выбранные позиции.</div>`}
+      <div class="summary-row">
+        <div class="summary-total"><span>В заказе</span><strong>${summary.positions} поз. · ${summary.totalBottles} бут.</strong></div>
+        <div class="summary-issues">${exportStatus}</div>
+      </div>
+    </div>
+    <div class="notice info alcohol-note">${icon('check')}<div><strong>Письмо отправляешь сам.</strong> Скачанный файл называется «${esc(a.lastExport?.fileName || `Заказ Бонвин ${shortDayMonth(d.today).replace('.', '.')}.xls`)}». Прикрепи его к письму поставщику — приложение ничего не отправляет.</div></div>`;
+}
+
+function renderAlcoholTabs() {
+  const mode = state.alcoholMode === 'zakaznik' ? 'zakaznik' : 'stock';
+  return `
+    <div class="alcohol-tabs" role="tablist" aria-label="Режим работы с алкоголем">
+      <button class="alcohol-tab ${mode === 'stock' ? 'active' : ''}" role="tab" aria-selected="${mode === 'stock'}" data-action="alcohol-mode" data-mode="stock">
+        <span class="alcohol-tab-title">${icon('wine')} Остатки «Бонвин»</span>
+        <span class="alcohol-tab-sub">ZIP/XLS → Excel для письма</span>
+      </button>
+      <button class="alcohol-tab ${mode === 'zakaznik' ? 'active' : ''}" role="tab" aria-selected="${mode === 'zakaznik'}" data-action="alcohol-mode" data-mode="zakaznik">
+        <span class="alcohol-tab-title">${icon('list')} Заказник</span>
+        <span class="alcohol-tab-sub">АСТ, Форте, С-2 → скриншот менеджеру</span>
+      </button>
+    </div>`;
+}
+
+function renderAlcohol() {
+  return state.alcoholMode === 'zakaznik' ? renderZakaznik() : renderStockAlcohol();
+}
+
+function renderZakaznik() {
+  const d = state.data;
+  const z = d.zakaznik;
+  const companies = z.companies || [];
+  const syncButton = `<button class="btn btn-secondary" data-action="zakaznik-sync">${icon('refresh')} Обновить из Google</button>`;
+  const header = `
+    <header class="topbar">
+      <div><p class="eyebrow">Встроенный «Заказник»</p><h1>Заказ по компаниям</h1></div>
+      <div class="topbar-actions">${syncButton}</div>
+    </header>${renderAlcoholTabs()}`;
+  if (!z.items.length) {
+    return `${header}
+      <div class="empty-panel">
+        <h3>Список «Заказника» ещё не загружен</h3>
+        <p>Нажмите «Обновить из Google» — приложение возьмёт лист «Алкоголь» из таблицы «Заказник». Количества из исходной таблицы не переносятся: это история прошлого заказа.</p>
+        <div class="topbar-actions" style="padding-top:0;justify-content:center">
+          ${syncButton}
+        </div>
+      </div>`;
+  }
+  let company = state.zakaznikCompany;
+  if (!companies.some((entry) => entry.name === company)) {
+    company = (companies.find((entry) => entry.selected > 0) || companies[0]).name;
+  }
+  state.zakaznikCompany = company;
+  const companyInfo = companies.find((entry) => entry.name === company);
+  const items = z.items.filter((item) => item.company === company);
+  const lastImport = z.importedAt ? formatDateTime(z.importedAt) : '';
+  const companyTabs = companies
+    .map(
+      (entry) => `
+        <button class="filter-btn ${entry.name === company ? 'active' : ''}" data-action="zakaznik-company" data-company="${esc(entry.name)}">
+          ${esc(entry.name)} <span class="count">${entry.selected ? `${entry.selected}/${entry.count}` : entry.count}</span>
+        </button>`,
+    )
+    .join('');
+  const rows = items
+    .map((item) => {
+      const qty = Number(item.qty) || 0;
+      const search = `${item.name} ${item.article} ${item.category}`.toLowerCase().replace(/ё/g, 'е');
+      return `
+        <tr data-z-row="${esc(item.id)}" data-z-qty="${qty}" data-z-search="${esc(search)}" class="${qty > 0 ? 'has-qty' : ''}">
+          <td><span class="z-category">${esc(item.category || '—')}</span></td>
+          <td><div class="product-name">${esc(item.name)}</div></td>
+          <td class="alcohol-article">${item.article ? esc(item.article) : '<span class="muted">—</span>'}</td>
+          <td class="col-qty"><input class="qty-input" data-z-qty-input type="number" min="0" step="1" inputmode="numeric" value="${qty > 0 ? qty : ''}" placeholder="0" aria-label="Количество: ${esc(item.name)}"></td>
+        </tr>`;
+    })
+    .join('');
+  const selected = companyInfo?.selected || 0;
+  const bottles = companyInfo?.bottles || 0;
+  const summaryChip = selected
+    ? `<span class="chip ok">В скриншот войдут ${selected} поз. · ${bottles} бут.</span>`
+    : '<span class="chip neutral">Укажите количества — пустые строки в скриншот не попадут</span>';
+  return `${header}
+    <div class="zk-meta">
+      <span>Список из Google обновлён: <strong>${esc(lastImport || '—')}</strong></span>
+      <span class="muted">Исходная таблица не изменяется. Количества из неё не переносятся.</span>
+    </div>
+    <div class="zk-company-card">
+      <div>
+        <p class="eyebrow">Шаг 1 · Компания</p>
+        <div class="filters zk-company-tabs" role="group" aria-label="Компания">${companyTabs}</div>
+      </div>
+    </div>
+    <div class="section-head alcohol-draft-head">
+      <div><p class="eyebrow">Шаг 2 · ${esc(company)}</p><h2 class="section-title">Количество в заказе</h2></div>
+      <div class="alcohol-actions">
+        <button class="btn btn-secondary" data-action="zakaznik-toggle-filled">${state.zakaznikOnlyFilled ? 'Показать все строки' : 'Только с количеством'}</button>
+        <button class="btn btn-primary" data-action="zakaznik-screenshot" ${selected ? '' : 'disabled'}>${icon('download')} Скриншот «${esc(company)}»</button>
+        <button class="btn btn-ghost" data-action="zakaznik-clear" ${selected ? '' : 'disabled'}>Очистить компанию</button>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="filters"><span class="chip" style="background:#f3e9e4;color:#5a3444">${esc(company)}</span><span class="muted small">Показано <span id="zakaznik-visible-count">${items.length}</span> из ${items.length}</span></div>
+      <div class="toolbar-spacer"></div>
+      <div class="search-wrap">${icon('search')}<input class="search-input" id="zakaznik-search" type="search" placeholder="Найти в списке «${esc(company)}»" value="${esc(state.zakaznikSearch)}" autocomplete="off"></div>
+    </div>
+    <div class="table-card">
+      <table class="request-table zakaznik-table" id="zakaznik-table">
+        <thead><tr><th>Категория</th><th>Наименование</th><th>Артикул</th><th class="col-qty">Кол-во</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="table-empty" id="zakaznik-no-matches" hidden><strong>Ничего не найдено</strong>Измените запрос или покажите все строки.</div>
+      <div class="summary-row">
+        <div class="summary-total"><span>В заказе «${esc(company)}»</span><strong>${selected} поз. · ${bottles} бут.</strong></div>
+        <div class="summary-issues">${summaryChip}</div>
+      </div>
+    </div>
+    <div class="notice info alcohol-note">${icon('check')}<div><strong>Отправляешь скриншот сам.</strong> В изображение попадут только выбранная компания и строки с количеством больше нуля. Кнопка «Скриншот» скачает готовый PNG с названием, артикулом и количеством.</div></div>`;
+}
+
+function applyZakaznikFilters() {
+  if (state.view !== 'alcohol' || state.alcoholMode !== 'zakaznik') return;
+  const query = state.zakaznikSearch.trim().toLowerCase().replace(/ё/g, 'е');
+  let visible = 0;
+  for (const row of document.querySelectorAll('#zakaznik-table tbody tr')) {
+    const qty = Number(row.dataset.zQty) || 0;
+    let show = !state.zakaznikOnlyFilled || qty > 0;
+    if (show && query) show = (row.dataset.zSearch || '').includes(query);
+    row.classList.toggle('is-hidden', !show);
+    if (show) visible += 1;
+  }
+  const count = $('#zakaznik-visible-count');
+  if (count) count.textContent = String(visible);
+  const noMatches = $('#zakaznik-no-matches');
+  if (noMatches) noMatches.hidden = visible !== 0;
+}
+
+function wrapCanvasText(ctx, text, maxWidth) {
+  const lines = [];
+  for (const paragraph of String(text).replace(/\r/g, '').split('\n')) {
+    const words = paragraph.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) {
+      lines.push('');
+      continue;
+    }
+    let line = '';
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width <= maxWidth) {
+        line = test;
+        continue;
+      }
+      if (line) {
+        lines.push(line);
+        line = '';
+      }
+      if (ctx.measureText(word).width <= maxWidth) {
+        line = word;
+      } else {
+        let chunk = '';
+        for (const char of word) {
+          if (chunk && ctx.measureText(chunk + char).width > maxWidth) {
+            lines.push(chunk);
+            chunk = char;
+          } else {
+            chunk += char;
+          }
+        }
+        line = chunk;
+      }
+    }
+    if (line) lines.push(line);
+  }
+  return lines.length ? lines : [''];
+}
+
+async function downloadZakaznikScreenshot() {
+  const z = state.data.zakaznik;
+  const company = state.zakaznikCompany;
+  const items = z.items.filter((item) => item.company === company && Number(item.qty) > 0);
+  if (!items.length) {
+    toast(`В заказе «${company}» пока нет позиций с количеством`, 'error');
+    return;
+  }
+  if (document.fonts?.ready) await document.fonts.ready;
+  const width = 1200;
+  const margin = 56;
+  const scale = 2;
+  const nameFont = '600 21px "Segoe UI", Arial, sans-serif';
+  const categoryFont = '16px "Segoe UI", Arial, sans-serif';
+  const articleFont = '17px "Cascadia Mono", Consolas, monospace';
+  const categoryX = 98;
+  const nameX = 238;
+  const articleX = 818;
+  const categoryMax = 124;
+  const nameMax = 545;
+  const quantityRight = width - margin;
+  const measure = document.createElement('canvas').getContext('2d');
+  const entries = items.map((item) => {
+    measure.font = nameFont;
+    const nameLines = wrapCanvasText(measure, item.name, nameMax);
+    measure.font = categoryFont;
+    const categoryLines = wrapCanvasText(measure, item.category || '—', categoryMax);
+    return { ...item, nameLines, categoryLines };
+  });
+  const rowHeights = entries.map(
+    (entry) =>
+      Math.max(entry.nameLines.length * 28, entry.categoryLines.length * 21, 28) + 26,
+  );
+  const bandHeight = 140;
+  const tableHeadTop = bandHeight + 28;
+  const tableHeadHeight = 46;
+  const rowsTop = tableHeadTop + tableHeadHeight;
+  const rowTops = [];
+  let y = rowsTop;
+  for (const height of rowHeights) {
+    rowTops.push(y);
+    y += height;
+  }
+  const footerTop = y + 30;
+  const height = footerTop + 92;
+  const canvas = document.createElement('canvas');
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#fffdf8';
+  ctx.fillRect(0, 0, width, height);
+
+  const gradient = ctx.createLinearGradient(0, 0, width, bandHeight);
+  gradient.addColorStop(0, '#3d1f2d');
+  gradient.addColorStop(1, '#1e1720');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, width, bandHeight);
+  ctx.fillStyle = '#d68a3a';
+  ctx.fillRect(0, bandHeight - 4, width, 4);
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#e2ae6c';
+  ctx.font = '700 18px "Segoe UI", Arial, sans-serif';
+  ctx.fillText('ЭССЕ  ·  ЗАКУПКИ', margin, 44);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 46px Georgia, "Times New Roman", serif';
+  ctx.fillText(`Заказ · ${company}`, margin, 95);
+  const date = new Date(`${state.data.today}T12:00:00`);
+  const dateLabel = new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
+  ctx.textAlign = 'right';
+  ctx.font = '600 24px "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#f2e6de';
+  ctx.fillText(dateLabel, width - margin, 74);
+  ctx.font = '16px "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#c8b0ad';
+  ctx.fillText('Заказник · скриншот для менеджера', width - margin, 101);
+  ctx.textAlign = 'left';
+
+  ctx.fillStyle = '#f2ece4';
+  ctx.beginPath();
+  ctx.roundRect(margin, tableHeadTop, width - 2 * margin, tableHeadHeight, 14);
+  ctx.fill();
+  ctx.fillStyle = '#6d5d62';
+  ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
+  ctx.textBaseline = 'middle';
+  const headY = tableHeadTop + tableHeadHeight / 2;
+  ctx.fillText('№', categoryX - 40, headY);
+  ctx.fillText('КАТЕГОРИЯ', categoryX, headY);
+  ctx.fillText('НАИМЕНОВАНИЕ', nameX, headY);
+  ctx.fillText('АРТИКУЛ', articleX, headY);
+  ctx.textAlign = 'right';
+  ctx.fillText('КОЛ-ВО', quantityRight, headY);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const top = rowTops[index];
+    const rowHeight = rowHeights[index];
+    if (index % 2 === 1) {
+      ctx.fillStyle = '#fbf8f2';
+      ctx.fillRect(margin - 10, top, width - 2 * margin + 20, rowHeight);
+    }
+    ctx.fillStyle = '#e8dfd8';
+    ctx.fillRect(margin - 10, top + rowHeight - 1, width - 2 * margin + 20, 1);
+    ctx.fillStyle = '#8a7b7e';
+    ctx.font = '16px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(String(index + 1), categoryX - 40, top + 15);
+    ctx.fillStyle = '#6f5f64';
+    ctx.font = categoryFont;
+    entry.categoryLines.forEach((line, lineIndex) => ctx.fillText(line, categoryX, top + 15 + lineIndex * 21));
+    ctx.fillStyle = '#1f2a25';
+    ctx.font = nameFont;
+    entry.nameLines.forEach((line, lineIndex) => ctx.fillText(line, nameX, top + 13 + lineIndex * 28));
+    ctx.fillStyle = '#4f5b54';
+    ctx.font = articleFont;
+    ctx.fillText(entry.article || '—', articleX, top + 16);
+    ctx.fillStyle = '#3b2130';
+    ctx.font = '700 24px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(String(entry.qty), quantityRight, top + 13);
+    ctx.textAlign = 'left';
+  }
+
+  ctx.fillStyle = '#d8cec4';
+  ctx.fillRect(margin, footerTop, width - 2 * margin, 1);
+  ctx.fillStyle = '#29352e';
+  ctx.font = '700 20px "Segoe UI", Arial, sans-serif';
+  ctx.fillText(
+    `Итого: ${entries.length} поз. · ${entries.reduce((sum, entry) => sum + entry.qty, 0)} бут.`,
+    margin,
+    footerTop + 22,
+  );
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#8c7e80';
+  ctx.font = '14px "Segoe UI", Arial, sans-serif';
+  ctx.fillText('Сформировано в приложении «Закупки»', width - margin, footerTop + 26);
+  ctx.textAlign = 'left';
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) {
+    toast('Не удалось сформировать изображение', 'error');
+    return;
+  }
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const fileName = `Заказ ${company} ${day}.${month}.png`.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast(`Скриншот готов: ${fileName} · ${entries.length} поз.`);
+}
+
+function daysDifference(fromIso, toIso) {
+  if (!fromIso || !toIso) return null;
+  const from = Date.parse(`${fromIso}T00:00:00Z`);
+  const to = Date.parse(`${toIso}T00:00:00Z`);
+  if (Number.isNaN(from) || Number.isNaN(to)) return null;
+  return Math.round((to - from) / 86_400_000);
+}
+
+function alcoholResultRow(item) {
+  const inOrder = item.qty > 0;
+  const atStockLimit = inOrder && item.qty >= item.stock;
+  return `
+    <div class="stock-row" data-stock-row="${esc(item.articleKey)}">
+      <div><div class="offer-name">${esc(item.name)}</div><div class="product-sub"><span>Артикул</span><span class="mono">${esc(item.article)}</span></div></div>
+      <div class="stock-qty"><span>Свободно</span><strong>${item.stock}</strong></div>
+      <div class="stock-action">
+        ${inOrder ? `<span class="chip ok">В заказе · ${item.qty}</span>` : ''}
+        <button class="btn btn-small ${inOrder ? 'btn-secondary' : 'btn-primary'}" data-action="alcohol-add" data-article-key="${esc(item.articleKey)}" ${atStockLimit ? 'disabled' : ''}>${atStockLimit ? 'Весь остаток' : inOrder ? '+ ещё' : '+ В заказ'}</button>
+      </div>
+    </div>`;
+}
+
+function alcoholResultsMarkup() {
+  if (state.alcoholLoading) return '<div class="search-hint">Ищем по остаткам склада…</div>';
+  if (state.alcoholError) return `<div class="modal-message">${esc(state.alcoholError)}</div>`;
+  if (!state.alcoholQuery.trim()) {
+    return '<div class="search-hint">Введите название или артикул. Поиск идёт по всем позициям из последних остатков.</div>';
+  }
+  if (!state.alcoholResults.length) {
+    return '<div class="search-hint">В остатках ничего не найдено. Проверьте написание или артикул.</div>';
+  }
+  return `<div class="search-summary">Найдено: ${state.alcoholResults.length}</div>${state.alcoholResults.map(alcoholResultRow).join('')}`;
+}
+
+function updateAlcoholResults() {
+  const root = $('#alcohol-results');
+  if (!root) return;
+  root.innerHTML = alcoholResultsMarkup();
+}
+
+function syncAlcoholResultQty() {
+  if (!state.alcoholResults.length) return;
+  const qtyByKey = new Map(
+    (state.data.alcohol?.draftLines || []).map((line) => [line.articleKey, line.qty]),
+  );
+  state.alcoholResults = state.alcoholResults.map((item) => ({
+    ...item,
+    qty: qtyByKey.get(item.articleKey) || 0,
+  }));
+}
+
+async function loadAlcoholSearch() {
+  const query = state.alcoholQuery.trim();
+  const requestId = ++state.alcoholReq;
+  if (!query) {
+    state.alcoholResults = [];
+    state.alcoholError = null;
+    state.alcoholLoading = false;
+    updateAlcoholResults();
+    return;
+  }
+  state.alcoholLoading = true;
+  state.alcoholError = null;
+  updateAlcoholResults();
+  try {
+    const data = await api(`/api/alcohol/search?q=${encodeURIComponent(query)}&limit=30`);
+    if (requestId !== state.alcoholReq) return;
+    state.alcoholResults = data.results;
+    state.alcoholLoading = false;
+    updateAlcoholResults();
+  } catch (error) {
+    if (requestId !== state.alcoholReq) return;
+    state.alcoholLoading = false;
+    state.alcoholError = error.message;
+    updateAlcoholResults();
+  }
+}
+
+async function syncZakaznik() {
+  const buttons = document.querySelectorAll('[data-action="zakaznik-sync"]');
+  buttons.forEach((button) => {
+    button.disabled = true;
+    button.classList.add('loading-dots');
+  });
+  try {
+    const response = await api('/api/zakaznik/sync', { method: 'POST', body: {} });
+    state.data = response.state;
+    render();
+    if (response.result.status === 'unchanged') {
+      toast('Список «Заказника» не изменился.');
+    } else {
+      toast(`«Заказник» обновлён: ${response.result.items} позиций.`);
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
+  }
+}
+
+async function scanZakaznik() {
+  toast('В облачной версии «Заказник» обновляется из Google кнопкой «Обновить из Google».');
+}
+
+async function setZakaznikQty(id, qty) {
+  try {
+    state.data = await api(`/api/zakaznik/items/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: { qty },
+    });
+    render();
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
+  }
+}
+
+async function clearZakaznikCompany(company) {
+  if (!window.confirm(`Очистить количества компании «${company}»?`)) return;
+  try {
+    state.data = await api('/api/zakaznik/clear', {
+      method: 'POST',
+      body: { company },
+    });
+    render();
+    toast(`Количества компании «${company}» очищены.`);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+/* ---------- Сопоставление товара ---------- */
+
+function renderModal() {
+  const root = $('#modal-root');
+  if (!state.modal) {
+    root.innerHTML = '';
+    return;
+  }
+  const product = state.data.catalog.find((entry) => entry.id === state.modal.productId);
+  if (!product) {
+    root.innerHTML = '';
+    state.modal = null;
+    return;
+  }
+  root.innerHTML = `
+    <div class="modal-backdrop" data-action="backdrop">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="Сопоставление товара">
+        <div class="modal-head">
+          <div><p class="eyebrow">Сопоставление с прайсами</p><h2>${esc(product.name)}</h2></div>
+          <button class="modal-close" data-action="close-modal" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <div id="modal-linked" class="modal-linked"></div>
+          <p class="modal-note">Найдите этот товар в прайсах и нажмите «Связать» у нужного поставщика. Связь сохранится для следующих закупок. Сравнивать можно только позиции в одной единице измерения.</p>
+          <div class="search-big">${icon('search')}<input id="modal-search" type="search" value="${esc(state.modal.query)}" placeholder="Название товара в прайсе" autocomplete="off" aria-label="Поиск по прайсам"></div>
+          <div id="modal-message"></div>
+          <div id="modal-results" class="link-results"></div>
+        </div>
+      </div>
+    </div>`;
+  updateModalLinked();
+  updateModalResults();
+}
+
+function updateModalLinked() {
+  const root = $('#modal-linked');
+  if (!root || !state.modal) return;
+  const product = state.data.catalog.find((entry) => entry.id === state.modal.productId);
+  if (!product) return;
+  const links = Object.entries(product.links || {});
+  if (!links.length) {
+    root.innerHTML = '<span class="muted small">Пока не связано ни с одним прайсом.</span>';
+    return;
+  }
+  root.innerHTML = links
+    .map(([supplierId]) => {
+      const supplier = supplierById(supplierId);
+      return `<span class="linked-pill" style="--sup-color:${supplier?.color || '#888'}">${supplierDot(supplierId)}${esc(supplier?.name || supplierId)} <button data-action="unlink" data-supplier-id="${supplierId}" aria-label="Отвязать ${esc(supplier?.name || supplierId)}">×</button></span>`;
+    })
+    .join('');
+}
+
+function updateModalResults() {
+  const root = $('#modal-results');
+  if (!root || !state.modal) return;
+  const message = $('#modal-message');
+  if (message) message.innerHTML = state.modal.error ? `<div class="modal-message">${esc(state.modal.error)}</div>` : '';
+  if (state.modal.loading) {
+    root.innerHTML = '<div class="search-hint">Ищем в прайсах…</div>';
+    return;
+  }
+  if (!state.modal.results.length) {
+    root.innerHTML = '<div class="search-hint">Ничего не найдено. Попробуйте изменить запрос или написание.</div>';
+    return;
+  }
+  const product = state.data.catalog.find((entry) => entry.id === state.modal.productId);
+  root.innerHTML = state.modal.results
+    .map((entry) => {
+      const supplier = supplierById(entry.supplierId);
+      const alreadyLinked = product?.links?.[entry.supplierId] === entry.offer.key;
+      const unitMismatch = product?.unit && entry.offer.unit !== product.unit;
+      return `
+        <div class="link-row" style="--sup-color:${supplier?.color || '#888'}">
+          <div class="offer-sup">${supplierDot(entry.supplierId)}${esc(supplier?.name || entry.supplierId)}</div>
+          <div><div class="offer-name">${esc(entry.offer.name)}</div><div class="product-sub">${entry.offer.article ? `Артикул ${esc(entry.offer.article)}` : ''}${unitMismatch ? ' <span class="warn-text">другая единица</span>' : ''}</div></div>
+          <div class="offer-unit">${esc(entry.offer.unit || '—')} · ${unitPrice(entry.offer.price)} ₽</div>
+          <button class="btn btn-small ${alreadyLinked ? '' : 'btn-primary'}" data-action="link-offer" data-supplier-id="${entry.supplierId}" data-key="${esc(entry.offer.key)}" ${alreadyLinked || unitMismatch ? 'disabled' : ''}>${alreadyLinked ? 'Связано' : unitMismatch ? 'Не та ед.' : 'Связать'}</button>
+        </div>`;
+    })
+    .join('');
+}
+
+async function openMatch(productId) {
+  const product = state.data.catalog.find((entry) => entry.id === productId);
+  if (!product) return;
+  state.modal = { productId, query: product.name, results: [], loading: true, error: null };
+  renderModal();
+  const input = $('#modal-search');
+  if (input) {
+    input.focus();
+    input.select();
+  }
+  await loadModalResults();
+}
+
+function closeModal() {
+  state.modal = null;
+  state.modalReq += 1;
+  $('#modal-root').innerHTML = '';
+}
+
+async function loadModalResults() {
+  if (!state.modal) return;
+  const product = state.data.catalog.find((entry) => entry.id === state.modal.productId);
+  if (!product) return;
+  const requestId = ++state.modalReq;
+  state.modal.loading = true;
+  state.modal.error = null;
+  updateModalResults();
+  try {
+    const unit = product.unit ? `&unit=${encodeURIComponent(product.unit)}` : '';
+    const data = await api(
+      `/api/offers/search?q=${encodeURIComponent(state.modal.query.trim())}&limit=60${unit}`,
+    );
+    if (requestId !== state.modalReq || !state.modal) return;
+    state.modal.results = data.results;
+    state.modal.loading = false;
+    updateModalResults();
+  } catch (error) {
+    if (requestId !== state.modalReq || !state.modal) return;
+    state.modal.loading = false;
+    state.modal.error = error.message;
+    updateModalResults();
+  }
+}
+
+async function linkOffer(productId, supplierId, key) {
+  try {
+    const data = await api(`/api/catalog/${encodeURIComponent(productId)}/links`, {
+      method: 'POST',
+      body: { supplierId, key },
+    });
+    state.data = data;
+    render();
+    updateModalLinked();
+    await loadModalResults();
+    toast(`Связано: ${supplierName(supplierId)}`);
+  } catch (error) {
+    if (state.modal) {
+      state.modal.error = error.message;
+      updateModalResults();
+    }
+    toast(error.message, 'error');
+  }
+}
+
+async function unlinkOffer(productId, supplierId) {
+  try {
+    const data = await api(
+      `/api/catalog/${encodeURIComponent(productId)}/links/${encodeURIComponent(supplierId)}`,
+      { method: 'DELETE' },
+    );
+    state.data = data;
+    render();
+    updateModalLinked();
+    await loadModalResults();
+    toast(`Связь с ${supplierName(supplierId)} удалена`);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+/* ---------- Действия ---------- */
+
+function render() {
+  if (!state.data) return;
+  if (state.data.cloud) refreshCloudFolderLabels();
+  renderSidebar();
+  const view = $('#view');
+  document.title = `${state.view === 'purchase' ? 'Закупка' : state.view === 'prices' ? 'Прайсы' : 'Алкоголь'} — Закупки`;
+  if (state.view === 'purchase') {
+    view.innerHTML = renderPurchase();
+    applyPurchaseFilters();
+    const search = $('#request-search');
+    if (search && state.search && document.activeElement?.id !== 'request-search') {
+      // значение уже в разметке; фокус возвращаем только после выбора фильтра
+    }
+  } else if (state.view === 'prices') {
+    view.innerHTML = renderPrices();
+    renderPriceResults(null);
+    if (state.priceQuery.trim()) loadPriceSearch();
+  } else {
+    view.innerHTML = renderAlcohol();
+    if (state.alcoholMode === 'zakaznik') applyZakaznikFilters();
+  }
+}
+
+async function updateItem(productId, patch) {
+  try {
+    state.data = await api(`/api/request/items/${encodeURIComponent(productId)}`, {
+      method: 'POST',
+      body: patch,
+    });
+    render();
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
+  }
+}
+
+async function suggestAllocation() {
+  const button = $('[data-action="suggest"]');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('loading-dots');
+  }
+  try {
+    const response = await api('/api/request/suggest', { method: 'POST' });
+    state.data = response.state;
+    render();
+    if (response.result.feasible) {
+      toast(`Распределение подобрано. Итого: ${money(response.result.total)} ₽. Проверьте заказ перед отправкой.`);
+    } else {
+      toast(response.result.reason, 'error');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+    if (button) {
+      button.disabled = false;
+      button.classList.remove('loading-dots');
+    }
+  }
+}
+
+async function scanFolder({ silent = false } = {}) {
+  const buttons = document.querySelectorAll('[data-action="scan"]');
+  if (!silent) {
+    buttons.forEach((button) => {
+      button.disabled = true;
+      button.classList.add('loading-dots');
+    });
+  }
+  try {
+    const handle = folderHandles.prices;
+    if (!handle) {
+      if (!silent) toast('Сначала выберите папку с прайсами кнопкой «Выбрать папку».', 'error');
+      return false;
+    }
+    const allowed = await ensureFolderPermission(handle, !silent);
+    if (!allowed) {
+      if (!silent) toast('Chrome не получил доступ к папке. Нажмите «Проверить папку» и разрешите чтение.', 'error');
+      return false;
+    }
+    const files = await listFolderFiles(handle, ['.xlsx', '.xls']);
+    if (!files.length) {
+      if (!silent) toast(`В папке «${handle.name}» нет файлов .xlsx или .xls`, 'error');
+      render();
+      return false;
+    }
+    let processedFiles = 0;
+    let catalogAdded = 0;
+    const suppliers = new Set();
+    const errors = [];
+    for (const file of files) {
+      try {
+        const parsed = await parsePriceWorkbookBuffer(await file.arrayBuffer(), file.name);
+        if (!parsed.snapshots.length) continue;
+        const hasNewSnapshot = parsed.snapshots.some((snapshot) => {
+          const previous = state.data.snapshots[snapshot.supplierId];
+          return !previous || previous.fileHash !== snapshot.fileHash || previous.sheetName !== snapshot.sheetName;
+        });
+        const needCatalog = !state.data.catalog.length && parsed.orderNames.length > 0;
+        if (!hasNewSnapshot && !needCatalog) continue;
+        const response = await api('/api/import/parsed', {
+          method: 'POST',
+          body: {
+            fileName: parsed.fileName,
+            snapshots: parsed.snapshots,
+            orderNames: parsed.orderNames,
+          },
+        });
+        state.data = response.state;
+        processedFiles += 1;
+        catalogAdded += response.catalogAdded || 0;
+        for (const change of response.changes || []) {
+          if (change.status !== 'unchanged') suppliers.add(supplierName(change.supplierId));
+        }
+      } catch (error) {
+        errors.push(`${file.name}: ${error.message}`);
+      }
+    }
+    render();
+    if (silent) return processedFiles > 0;
+    if (errors.length) toast(`Ошибка импорта: ${errors[0]}`, 'error');
+    else if (processedFiles) {
+      toast(`Прайсы обработаны: ${[...suppliers].join(', ') || 'каталог обновлён'}${catalogAdded ? ` · новых товаров: ${catalogAdded}` : ''}`);
+    } else if (state.data.catalog.length) toast('Новых прайсов нет — всё уже загружено.');
+    else toast(`В папке «${handle.name}» не найдено подходящих прайсов.`, 'error');
+    return processedFiles > 0;
+  } catch (error) {
+    if (!silent) toast(error.message, 'error');
+    render();
+    return false;
+  }
+}
+
+async function scanAlcoholFolder({ silent = false } = {}) {
+  const buttons = document.querySelectorAll('[data-action="alcohol-scan"]');
+  if (!silent) {
+    buttons.forEach((button) => {
+      button.disabled = true;
+      button.classList.add('loading-dots');
+    });
+  }
+  try {
+    const handle = folderHandles.alcohol;
+    if (!handle) {
+      if (!silent) toast('Сначала выберите папку с остатками кнопкой «Выбрать папку».', 'error');
+      return false;
+    }
+    const allowed = await ensureFolderPermission(handle, !silent);
+    if (!allowed) {
+      if (!silent) toast('Chrome не получил доступ к папке. Нажмите «Проверить папку» и разрешите чтение.', 'error');
+      return false;
+    }
+    const files = await listFolderFiles(handle, ['.zip', '.xls', '.xlsx']);
+    if (!files.length) {
+      if (!silent) toast(`В папке «${handle.name}» нет файлов .zip, .xls или .xlsx`, 'error');
+      render();
+      return false;
+    }
+    let imported = null;
+    const errors = [];
+    for (const file of files) {
+      try {
+        const parsed = await parseAlcoholSourceBuffer(await file.arrayBuffer(), file.name, file.lastModified);
+        const previous = state.data.alcohol.stock;
+        if (
+          previous &&
+          previous.fileHash === parsed.fileHash &&
+          previous.sourceFileName === parsed.sourceFileName &&
+          previous.stockDate === parsed.stockDate
+        ) {
+          continue;
+        }
+        const response = await api('/api/alcohol/import', {
+          method: 'POST',
+          body: { stock: parsed },
+        });
+        state.data = response.state;
+        imported = response.result;
+      } catch (error) {
+        errors.push(`${file.name}: ${error.message}`);
+      }
+    }
+    if (imported) {
+      state.alcoholReq += 1;
+      state.alcoholQuery = '';
+      state.alcoholResults = [];
+      state.alcoholLoading = false;
+      state.alcoholError = null;
+      state.alcoholManualOpen = false;
+    }
+    render();
+    if (silent) return Boolean(imported);
+    if (errors.length) toast(`Ошибка импорта остатков: ${errors[0]}`, 'error');
+    else if (imported) toast(`Остатки загружены: ${imported.items} позиций.`);
+    else if (state.data.alcohol.stock) toast('Новых остатков нет — загружен последний файл.');
+    else toast(`В папке «${handle.name}» пока нет подходящих файлов остатков.`, 'error');
+    return Boolean(imported);
+  } catch (error) {
+    if (!silent) toast(error.message, 'error');
+    render();
+    return false;
+  }
+}
+
+async function chooseFolder(kind) {
+  if (typeof window.showDirectoryPicker !== 'function') {
+    toast('Выбор папки работает в Chrome или Edge. Откройте приложение в них.', 'error');
+    return;
+  }
+  let handle;
+  try {
+    handle = await window.showDirectoryPicker({
+      id: `zakupki-${kind}`,
+      mode: 'read',
+      startIn: 'documents',
+    });
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      toast('Выбор папки отменён');
+      return;
+    }
+    toast(`Не удалось открыть выбор папки: ${error.message}`, 'error');
+    return;
+  }
+  folderHandles[kind] = handle;
+  try {
+    await saveFolderHandle(kind, handle);
+  } catch {
+    toast('Папка выбрана, но браузер не смог запомнить её на следующий раз.', 'error');
+  }
+  if (kind === 'alcohol') {
+    state.alcoholReq += 1;
+    state.alcoholQuery = '';
+    state.alcoholResults = [];
+    state.alcoholLoading = false;
+    state.alcoholError = null;
+    state.alcoholManualOpen = false;
+    if (state.view !== 'alcohol') state.view = 'alcohol';
+  }
+  refreshCloudFolderLabels();
+  render();
+  toast(`Папка выбрана: ${handle.name}. Проверяю файлы…`);
+  if (kind === 'prices') await scanFolder();
+  else await scanAlcoholFolder();
+}
+
+async function setAlcoholQty(articleKey, qty, { refocus = false } = {}) {
+  try {
+    state.data = await api(`/api/alcohol/items/${encodeURIComponent(articleKey)}`, {
+      method: 'POST',
+      body: { qty },
+    });
+    syncAlcoholResultQty();
+    render();
+    if (refocus) {
+      const input = $('#alcohol-search');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
+  }
+}
+
+async function clearAlcoholOrder() {
+  if (!window.confirm('Очистить весь заказ по алкоголю?')) return;
+  try {
+    state.data = await api('/api/alcohol/clear', { method: 'POST' });
+    syncAlcoholResultQty();
+    render();
+    toast('Заказ очищен');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function exportAlcohol() {
+  const alcohol = state.data.alcohol;
+  if (!alcohol || !alcohol.stock) {
+    toast('Сначала загрузите остатки склада.', 'error');
+    return;
+  }
+  const rows = [
+    ...(alcohol.draftLines || []).map((line) => ({
+      qty: line.qty,
+      name: line.name,
+      article: line.article,
+      overStock: Boolean(line.overStock),
+    })),
+    ...(alcohol.manualLines || []).map((line) => ({
+      qty: line.qty,
+      name: line.name,
+      article: line.article || '',
+      overStock: false,
+    })),
+  ];
+  if (!rows.length) {
+    toast('Заказ пуст — укажите количество хотя бы для одной позиции.', 'error');
+    return;
+  }
+  const over = rows.find((row) => row.overStock);
+  if (over) {
+    toast(`«${over.name}»: количество больше свободного остатка. Исправьте перед выгрузкой.`, 'error');
+    return;
+  }
+  try {
+    const XLSX = window.XLSX;
+    if (!XLSX) throw new Error('Библиотека Excel не загрузилась. Обновите страницу.');
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['Количество', 'Наименование', 'Артикул'],
+      ...rows.map((row) => [Number(row.qty), row.name, String(row.article || '')]),
+    ]);
+    sheet['!cols'] = [{ wch: 12 }, { wch: 100 }, { wch: 14 }];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, 'Заказ');
+    const output = XLSX.write(workbook, { type: 'array', bookType: 'biff8' });
+    const blob = new Blob([output], { type: 'application/vnd.ms-excel' });
+    const today = String(state.data.today || '').split('-');
+    const fileName = `Заказ Бонвин ${today[2] || ''}.${today[1] || ''}.xls`;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    const totalBottles = rows.reduce((sum, row) => sum + Number(row.qty || 0), 0);
+    toast(`Файл готов: ${fileName} · ${rows.length} поз. · ${totalBottles} бут.`);
+  } catch (error) {
+    toast(`Не удалось сформировать Excel: ${error.message}`, 'error');
+    render();
+  }
+}
+
+function toggleAlcoholManual() {
+  state.alcoholManualOpen = !state.alcoholManualOpen;
+  render();
+  if (state.alcoholManualOpen) $('#manual-name')?.focus();
+}
+
+async function addAlcoholManual() {
+  const name = $('#manual-name')?.value.trim() || '';
+  const article = $('#manual-article')?.value.trim() || '';
+  const qty = Number($('#manual-qty')?.value);
+  if (!name) {
+    toast('Укажите наименование позиции', 'error');
+    $('#manual-name')?.focus();
+    return;
+  }
+  if (!Number.isInteger(qty) || qty <= 0) {
+    toast('Количество должно быть целым положительным числом', 'error');
+    $('#manual-qty')?.focus();
+    return;
+  }
+  try {
+    state.data = await api('/api/alcohol/manual', {
+      method: 'POST',
+      body: { name, article, qty },
+    });
+    state.alcoholManualOpen = false;
+    render();
+    toast(`Позиция добавлена вручную: ${name}`);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function setAlcoholManualQty(id, qty) {
+  try {
+    state.data = await api(`/api/alcohol/manual/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: { qty },
+    });
+    render();
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
+  }
+}
+
+async function removeAlcoholManual(id) {
+  try {
+    state.data = await api(`/api/alcohol/manual/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    render();
+    toast('Ручная позиция убрана');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error(`Не удалось прочитать файл ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadPhotos(files) {
+  let uploaded = 0;
+  for (const file of files) {
+    if (!file.type.startsWith('image/')) continue;
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const response = await api('/api/request/photos', {
+        method: 'POST',
+        body: { fileName: file.name, dataUrl },
+      });
+      state.data = response.state;
+      uploaded += 1;
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+  if (uploaded) {
+    render();
+    toast(
+      `Фото сохранено: ${uploaded}. Распознавание рукописных заявок — следующий этап; пока фото просто приложено к закупке.`,
+    );
+  }
+}
+
+async function removePhoto(photoId) {
+  try {
+    state.data = await api(`/api/request/photos/${encodeURIComponent(photoId)}`, {
+      method: 'DELETE',
+    });
+    render();
+    toast('Фото удалено');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function copyPriceFolder() {
+  const isAlcohol = state.view === 'alcohol';
+  const folder = isAlcohol ? state.data.alcoholFolder : state.data.priceFolder;
+  try {
+    await navigator.clipboard.writeText(folder);
+    toast(`Путь к папке ${isAlcohol ? 'остатков' : 'прайсов'} скопирован`);
+  } catch {
+    toast(`Папка: ${folder}`);
+  }
+}
+
+/* ---------- События ---------- */
+
+document.addEventListener('click', async (event) => {
+  const navButton = event.target.closest('[data-nav]');
+  if (navButton) {
+    state.view = navButton.dataset.nav;
+    render();
+    if (state.view === 'prices' && !state.priceQuery.trim()) renderPriceResults(null);
+    return;
+  }
+  const filterButton = event.target.closest('[data-filter]');
+  if (filterButton) {
+    state.filter = filterButton.dataset.filter;
+    render();
+    return;
+  }
+  const actionButton = event.target.closest('[data-action]');
+  if (!actionButton) return;
+  const action = actionButton.dataset.action;
+  if (action === 'backdrop') {
+    if (event.target === actionButton) closeModal();
+    return;
+  }
+  if (action === 'close-modal') return closeModal();
+  if (action === 'photo') return $('#photo-input').click();
+  if (action === 'pick-folder') return chooseFolder(actionButton.dataset.kind);
+  if (action === 'scan') return scanFolder();
+  if (action === 'alcohol-scan') return scanAlcoholFolder();
+  if (action === 'suggest') return suggestAllocation();
+  if (action === 'alcohol-add') {
+    const key = actionButton.dataset.articleKey;
+    const item = state.alcoholResults.find((entry) => entry.articleKey === key);
+    if (item) return setAlcoholQty(key, item.qty + 1, { refocus: true });
+    return undefined;
+  }
+  if (action === 'alcohol-remove') {
+    return setAlcoholQty(actionButton.dataset.articleKey, 0);
+  }
+  if (action === 'alcohol-clear') return clearAlcoholOrder();
+  if (action === 'alcohol-export') return exportAlcohol();
+  if (action === 'alcohol-manual-toggle') return toggleAlcoholManual();
+  if (action === 'alcohol-manual-add') return addAlcoholManual();
+  if (action === 'alcohol-manual-remove') {
+    return removeAlcoholManual(actionButton.dataset.manualId);
+  }
+  if (action === 'alcohol-mode') {
+    state.alcoholMode = actionButton.dataset.mode === 'zakaznik' ? 'zakaznik' : 'stock';
+    state.alcoholManualOpen = false;
+    render();
+    return undefined;
+  }
+  if (action === 'zakaznik-company') {
+    state.zakaznikCompany = actionButton.dataset.company;
+    state.zakaznikSearch = '';
+    state.zakaznikOnlyFilled = false;
+    render();
+    return undefined;
+  }
+  if (action === 'zakaznik-toggle-filled') {
+    state.zakaznikOnlyFilled = !state.zakaznikOnlyFilled;
+    render();
+    return undefined;
+  }
+  if (action === 'zakaznik-screenshot') return downloadZakaznikScreenshot();
+  if (action === 'zakaznik-sync') return syncZakaznik();
+  if (action === 'zakaznik-scan') return scanZakaznik();
+  if (action === 'zakaznik-clear') return clearZakaznikCompany(state.zakaznikCompany);
+  if (action === 'remove-photo') return removePhoto(actionButton.dataset.photoId);
+  if (action === 'copy-path') return copyPriceFolder();
+  if (action === 'match') return openMatch(actionButton.dataset.productId);
+  if (action === 'link-offer' && state.modal) {
+    return linkOffer(state.modal.productId, actionButton.dataset.supplierId, actionButton.dataset.key);
+  }
+  if (action === 'unlink' && state.modal) {
+    return unlinkOffer(state.modal.productId, actionButton.dataset.supplierId);
+  }
+});
+
+document.addEventListener('change', (event) => {
+  if (event.target.matches('[data-qty-input]')) {
+    const row = event.target.closest('[data-product-id]');
+    if (!row) return;
+    const normalized = event.target.value.trim().replace(',', '.');
+    const qty = normalized === '' ? 0 : Number(normalized);
+    if (!Number.isFinite(qty) || qty < 0) {
+      toast('Количество должно быть неотрицательным числом', 'error');
+      render();
+      return;
+    }
+    return updateItem(row.dataset.productId, { qty });
+  }
+  if (event.target.matches('[data-supplier-select]')) {
+    const row = event.target.closest('[data-product-id]');
+    if (!row) return;
+    return updateItem(row.dataset.productId, { supplierId: event.target.value });
+  }
+  if (event.target.matches('[data-alcohol-qty]')) {
+    const row = event.target.closest('[data-alcohol-row]');
+    if (!row) return;
+    const normalized = event.target.value.trim().replace(',', '.');
+    const qty = normalized === '' ? 0 : Number(normalized);
+    if (!Number.isInteger(qty) || qty < 0) {
+      toast('Количество бутылок должно быть целым неотрицательным числом', 'error');
+      render();
+      return;
+    }
+    return setAlcoholQty(row.dataset.alcoholRow, qty);
+  }
+  if (event.target.matches('[data-manual-qty]')) {
+    const row = event.target.closest('[data-manual-row]');
+    if (!row) return;
+    const qty = Number(event.target.value.trim());
+    if (!Number.isInteger(qty) || qty <= 0) {
+      toast('Количество должно быть целым положительным числом', 'error');
+      render();
+      return;
+    }
+    return setAlcoholManualQty(row.dataset.manualRow, qty);
+  }
+  if (event.target.matches('[data-z-qty-input]')) {
+    const row = event.target.closest('[data-z-row]');
+    if (!row) return;
+    const normalized = event.target.value.trim().replace(',', '.');
+    const qty = normalized === '' ? 0 : Number(normalized);
+    if (!Number.isInteger(qty) || qty < 0) {
+      toast('Количество должно быть целым неотрицательным числом', 'error');
+      render();
+      return;
+    }
+    return setZakaznikQty(row.dataset.zRow, qty);
+  }
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'request-search') {
+    state.search = event.target.value;
+    applyPurchaseFilters();
+    return;
+  }
+  if (event.target.id === 'price-search') {
+    state.priceQuery = event.target.value;
+    clearTimeout(state.offerDebounce);
+    state.offerDebounce = setTimeout(loadPriceSearch, 250);
+    return;
+  }
+  if (event.target.id === 'modal-search' && state.modal) {
+    state.modal.query = event.target.value;
+    state.modal.loading = true;
+    state.modal.error = null;
+    clearTimeout(state.offerDebounce);
+    state.offerDebounce = setTimeout(loadModalResults, 250);
+    return;
+  }
+  if (event.target.id === 'alcohol-search') {
+    state.alcoholQuery = event.target.value;
+    state.alcoholLoading = true;
+    state.alcoholError = null;
+    updateAlcoholResults();
+    clearTimeout(state.offerDebounce);
+    state.offerDebounce = setTimeout(loadAlcoholSearch, 250);
+    return;
+  }
+  if (event.target.id === 'zakaznik-search') {
+    state.zakaznikSearch = event.target.value;
+    applyZakaznikFilters();
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.modal) closeModal();
+  if (
+    event.key === 'Enter' &&
+    state.view === 'alcohol' &&
+    ['manual-name', 'manual-article', 'manual-qty'].includes(event.target.id)
+  ) {
+    event.preventDefault();
+    addAlcoholManual();
+  }
+});
+
+$('#photo-input').addEventListener('change', async (event) => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  if (!files.length) return;
+  await uploadPhotos(files);
+});
+
+function showLogin(message = '') {
+  const root = $('#login-root');
+  if (!root) return;
+  root.hidden = false;
+  root.innerHTML = `
+    <div class="login-screen">
+      <div class="login-card">
+        <div class="brand-mark">З</div>
+        <p class="eyebrow">Закупки · ресторан «Эссе»</p>
+        <h1>Вход в приложение</h1>
+        <p>Введите общий пароль. После входа это устройство запомнится на 30 дней.</p>
+        <form id="login-form" autocomplete="on">
+          <label class="login-field">Пароль
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required autofocus>
+          </label>
+          <div id="login-error" class="login-error" ${message ? '' : 'hidden'}>${esc(message)}</div>
+          <button class="btn btn-primary" id="login-submit" type="submit">Войти</button>
+        </form>
+        <p class="login-foot">Доступ к данным только у сотрудников. Если забыли пароль — его можно сменить в настройках облачного скрипта.</p>
+      </div>
+    </div>`;
+  const form = $('#login-form');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const password = $('#login-password').value;
+    if (!password) return;
+    const button = $('#login-submit');
+    button.disabled = true;
+    button.textContent = 'Вхожу…';
+    try {
+      const result = await cloudPost({ action: 'login', password });
+      if (!result.ok) {
+        showLogin(result.error || 'Неверный пароль');
+        return;
+      }
+      cloudToken = result.token;
+      localStorage.setItem(TOKEN_KEY, cloudToken);
+      hideLogin();
+      await loadStateAndRender();
+      autoScanIfGranted();
+    } catch (error) {
+      showLogin(error.message || 'Не удалось войти');
+    }
+  });
+}
+
+function hideLogin() {
+  const root = $('#login-root');
+  if (!root) return;
+  root.hidden = true;
+  root.innerHTML = '';
+}
+
+async function loadStateAndRender() {
+  state.data = await api('/api/state');
+  refreshCloudFolderLabels();
+  render();
+}
+
+async function autoScanIfGranted() {
+  if (!state.data || !cloudToken) return;
+  try {
+    if (folderHandles.prices && (await ensureFolderPermission(folderHandles.prices, false))) {
+      await scanFolder({ silent: true });
+    }
+    if (folderHandles.alcohol && (await ensureFolderPermission(folderHandles.alcohol, false))) {
+      await scanAlcoholFolder({ silent: true });
+    }
+  } catch {
+    // Тихий фоновый опрос не мешает работе; ошибки видны при ручной проверке.
+  }
+}
+
+let folderScanning = false;
+function startFolderAutoScan() {
+  setInterval(async () => {
+    if (document.hidden || folderScanning || !cloudToken || !state.data) return;
+    folderScanning = true;
+    try {
+      await autoScanIfGranted();
+    } finally {
+      folderScanning = false;
+    }
+  }, 25000);
+}
+
+async function boot() {
+  await loadCloudFolderHandles();
+  if (!cloudToken) {
+    showLogin();
+    return;
+  }
+  try {
+    await loadStateAndRender();
+    autoScanIfGranted();
+  } catch (error) {
+    if (error.code === 'AUTH') return;
+    $('#view').innerHTML = `<div class="empty-panel"><h3>Не удалось запустить приложение</h3><p>${esc(error.message)}</p></div>`;
+  }
+}
+
+boot();
+startFolderAutoScan();

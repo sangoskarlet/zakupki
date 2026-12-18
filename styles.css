@@ -384,6 +384,7 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
 }
 .section-head .eyebrow { margin-bottom: 3px; }
 .section-title { font-family: var(--serif); font-size: 24px; font-weight: 600; margin: 0; }
+.section-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 
 .toolbar {
   display: flex;
@@ -454,7 +455,10 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
 .request-table th.col-supplier, .request-table td.col-supplier { width: 225px; }
 .request-table th.col-price, .request-table td.col-price { width: 105px; text-align: right; }
 .request-table th.col-total, .request-table td.col-total { width: 115px; text-align: right; }
-.request-table th.col-action, .request-table td.col-action { width: 112px; text-align: right; }
+.request-table th.col-action, .request-table td.col-action { width: 150px; text-align: right; }
+.row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.btn-link-danger { color: var(--danger); }
+.btn-link-danger:hover { color: #8f3e2b; }
 
 .request-table tbody tr { border-bottom: 1px solid var(--line-soft); transition: background 0.12s; }
 .request-table tbody tr:last-child { border-bottom: 0; }
@@ -612,6 +616,9 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
 .offer-sup { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
 .offer-sup .sup-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sup-color); flex: 0 0 8px; }
 .offer-name { font-size: 13px; overflow-wrap: anywhere; }
+.offer-details { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 5px; }
+.offer-details .product-sub { margin: 0; }
+.offer-add-button .icon { width: 13px; height: 13px; }
 .offer-unit { color: var(--muted); font-size: 12px; }
 .offer-price { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 .search-hint { color: var(--muted); padding: 16px 2px 4px; font-size: 13px; }
@@ -929,7 +936,7 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
   .supplier-grid, .price-source-grid { grid-template-columns: 1fr; }
   .supplier-card { padding: 16px 18px; }
   .request-table th.col-supplier, .request-table td.col-supplier { width: 180px; }
-  .request-table th.col-action, .request-table td.col-action { width: 94px; }
+  .request-table th.col-action, .request-table td.col-action { width: 128px; }
 }
 
 @media (max-width: 860px) {
@@ -939,6 +946,8 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
   .nav-item { justify-content: center; padding: 12px; }
   .view { padding: 22px 16px 48px; }
   .topbar { flex-direction: column; gap: 12px; }
+  .section-head { flex-wrap: wrap; align-items: flex-start; }
+  .section-actions { width: 100%; justify-content: flex-start; }
   .request-table { min-width: 850px; }
   .table-card { overflow-x: auto; }
 }

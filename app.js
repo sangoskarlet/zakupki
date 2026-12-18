@@ -468,7 +468,12 @@ function requestRow(row) {
         ${row.price !== null ? `<div class="price-value">${unitPrice(row.price)} ₽</div><span class="price-unit">за ${esc(unit)}</span>` : '<span class="muted">—</span>'}
       </td>
       <td class="col-total">${hasQty ? `<span class="line-total">${money(row.lineTotal)} ₽</span>` : '<span class="muted">—</span>'}</td>
-      <td class="col-action"><button class="btn-link" data-action="match" data-product-id="${esc(row.productId)}">${linkedCount ? 'Изменить' : 'Сопоставить'}</button></td>
+      <td class="col-action">
+        <div class="row-actions">
+          <button class="btn-link" data-action="match" data-product-id="${esc(row.productId)}">${linkedCount ? 'Изменить' : 'Сопоставить'}</button>
+          <button class="btn-link btn-link-danger" data-action="remove-product" data-product-id="${esc(row.productId)}" title="Убрать позицию из «Позиций кухни»">Убрать</button>
+        </div>
+      </td>
     </tr>`;
 }
 
@@ -547,7 +552,10 @@ function renderPurchase() {
   html += `
     <div class="section-head">
       <div><p class="eyebrow">Текущая заявка</p><h2 class="section-title">Позиции кухни</h2></div>
-      <button class="btn btn-secondary" data-action="suggest">${icon('sliders')} Подобрать распределение</button>
+      <div class="section-actions">
+        <button class="btn btn-secondary" data-action="autolink">${icon('refresh')} Автосвязать</button>
+        <button class="btn btn-secondary" data-action="suggest">${icon('sliders')} Подобрать распределение</button>
+      </div>
     </div>
     <div class="toolbar">
       <div class="filters" role="group" aria-label="Фильтр позиций">
@@ -560,6 +568,7 @@ function renderPurchase() {
         ${icon('search')}
         <input class="search-input" id="request-search" type="search" placeholder="Найти товар в заявке" value="${esc(state.search)}" autocomplete="off">
       </div>
+      <button type="button" class="btn btn-secondary btn-small" data-action="search-in-prices" title="Искать этот товар во всех прайсах и добавить его в закупку">${icon('search')} Искать в прайсах</button>
     </div>
     <div class="table-card">
       <table class="request-table" id="request-table">
@@ -693,7 +702,13 @@ function renderPriceResults(data) {
         return `
           <div class="offer-row" style="--sup-color:${supplier?.color || '#888'}">
             <div class="offer-sup">${supplierDot(entry.supplierId)}${esc(supplier?.name || entry.supplierId)}</div>
-            <div><div class="offer-name">${esc(entry.offer.name)}</div>${entry.offer.article ? `<div class="product-sub">Артикул ${esc(entry.offer.article)}</div>` : ''}</div>
+            <div>
+              <div class="offer-name">${esc(entry.offer.name)}</div>
+              <div class="offer-details">
+                ${entry.offer.article ? `<span class="product-sub">Артикул ${esc(entry.offer.article)}</span>` : ''}
+                <button type="button" class="btn btn-small btn-secondary offer-add-button" data-action="add-offer-to-request" data-supplier-id="${esc(entry.supplierId)}" data-key="${esc(entry.offer.key)}">${icon('cart')} В закупку</button>
+              </div>
+            </div>
             <div class="offer-unit">${esc(entry.offer.unit || '—')}</div>
             <div class="offer-price">${unitPrice(entry.offer.price)} ₽</div>
           </div>`;
@@ -1531,6 +1546,77 @@ async function suggestAllocation() {
   }
 }
 
+async function runAutoLink() {
+  const button = $('[data-action="autolink"]');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('loading-dots');
+  }
+  try {
+    const response = await api('/api/catalog/autolink', { method: 'POST' });
+    state.data = response.state;
+    render();
+    if (response.result.changed) {
+      const added = response.result.addedLinks || 0;
+      toast(`Связи обновлены: добавлено ${added}, автоматически связано ${response.result.linkedProducts} из ${state.data.catalog.length} позиций.`);
+    } else {
+      toast(`Новых связей нет. Автоматически связано ${response.result.linkedProducts} из ${state.data.catalog.length} позиций — остальные можно связать вручную.`);
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+    if (button) {
+      button.disabled = false;
+      button.classList.remove('loading-dots');
+    }
+  }
+}
+
+async function removeProductFromRequest(productId) {
+  const product = state.data.catalog.find((entry) => entry.id === productId);
+  const row = state.data.plan.rows.find((entry) => entry.productId === productId);
+  if (!product) return;
+  if (Number(row?.qty) > 0) {
+    const confirmed = window.confirm(
+      `Убрать «${product.name}» из «Позиций кухни»? Введённое количество ${qtyFormat.format(row.qty)} ${row.unit || ''} тоже будет удалено.`,
+    );
+    if (!confirmed) return;
+  }
+  try {
+    const response = await api(`/api/catalog/${encodeURIComponent(productId)}`, { method: 'DELETE' });
+    state.data = response.state;
+    if (state.modal?.productId === productId) closeModal();
+    render();
+    toast(`Позиция «${response.result.productName}» убрана из «Позиций кухни».`);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function addOfferToRequest(supplierId, key) {
+  try {
+    const response = await api('/api/catalog/from-offer', {
+      method: 'POST',
+      body: { supplierId, key },
+    });
+    state.data = response.state;
+    render();
+    const result = response.result;
+    if (result.activated) {
+      toast(`«${result.productName}» добавлен в «Позиции кухни»: ${qtyFormat.format(result.qty)} ${result.unit}.`);
+    } else {
+      toast(`«${result.productName}» уже в закупке — количество ${qtyFormat.format(result.qty)} ${result.unit} оставлено.`);
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function searchInPricesFromRequest() {
+  state.priceQuery = state.search.trim();
+  state.view = 'prices';
+  render();
+}
+
 async function scanFolder({ silent = false } = {}) {
   const buttons = document.querySelectorAll('[data-action="scan"]');
   if (!silent) {
@@ -1998,6 +2084,12 @@ document.addEventListener('click', async (event) => {
   if (action === 'scan') return scanFolder();
   if (action === 'alcohol-scan') return scanAlcoholFolder();
   if (action === 'suggest') return suggestAllocation();
+  if (action === 'autolink') return runAutoLink();
+  if (action === 'remove-product') return removeProductFromRequest(actionButton.dataset.productId);
+  if (action === 'add-offer-to-request') {
+    return addOfferToRequest(actionButton.dataset.supplierId, actionButton.dataset.key);
+  }
+  if (action === 'search-in-prices') return searchInPricesFromRequest();
   if (action === 'alcohol-add') {
     const key = actionButton.dataset.articleKey;
     const item = state.alcoholResults.find((entry) => entry.articleKey === key);

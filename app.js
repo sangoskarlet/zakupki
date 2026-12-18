@@ -37,6 +37,7 @@ const state = {
   modalReq: 0,
   toastTimer: null,
   offerDebounce: null,
+  tour: null,
 };
 
 const ICONS = {
@@ -54,6 +55,7 @@ const ICONS = {
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.6-8.6M15 8l3 3M18 5l2.5 2.5"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.7 9a2.4 2.4 0 1 1 4.1 1.6c-.9.8-1.8 1.2-1.8 2.5M12 17h.01"/>',
 };
 
 function icon(name, className = 'icon') {
@@ -370,6 +372,10 @@ function renderSidebar() {
         )
         .join('')}
     </nav>
+    <button class="nav-item help-item" data-action="help" aria-label="Помощь" title="Пошаговая инструкция по приложению">
+      ${icon('help')}
+      <span>Помощь</span>
+    </button>
     <button class="nav-item password-item" data-action="change-password" aria-label="Сменить пароль">
       ${icon('key')}
       <span>Сменить пароль</span>
@@ -2044,6 +2050,21 @@ document.addEventListener('click', async (event) => {
   const actionButton = event.target.closest('[data-action]');
   if (!actionButton) return;
   const action = actionButton.dataset.action;
+  if (action === 'help') return startTour();
+  if (action === 'tour-close') {
+    closeTour();
+    return undefined;
+  }
+  if (action === 'tour-prev') {
+    goToTourStep(-1);
+    return undefined;
+  }
+  if (action === 'tour-next') {
+    if (!state.tour) return undefined;
+    if (state.tour.index >= state.tour.steps.length - 1) closeTour();
+    else goToTourStep(1);
+    return undefined;
+  }
   if (action === 'backdrop') {
     if (event.target === actionButton) closeModal();
     return;
@@ -2248,6 +2269,184 @@ $('#photo-input').addEventListener('change', async (event) => {
   await uploadPhotos(files);
 });
 
+const TOUR_STEPS = [
+  {
+    view: 'purchase',
+    title: 'Разделы приложения',
+    text: 'Слева — «Закупка», «Прайсы» и «Алкоголь». Кнопка <strong>«Помощь»</strong> в любой момент снова запустит этот короткий тур.',
+    target: () => document.querySelector('.nav'),
+  },
+  {
+    view: 'prices',
+    title: 'Папка с прайсами',
+    text: 'Нажмите <strong>«Выбрать папку»</strong> один раз на рабочем ПК и разрешите Chrome чтение. Можно класть отдельные <strong>.xls/.xlsx</strong> или <strong>ZIP-архив</strong>. Кнопка «Проверить папку» запускает чтение вручную.',
+    target: () => document.querySelector('.folder-card'),
+  },
+  {
+    view: 'prices',
+    title: 'Поиск по прайсам',
+    text: 'Пишите здесь название товара, даже если вы его <strong>раньше не заказывали</strong>: например «сироп». У подходящего предложения нажмите <strong>«В закупку»</strong> — товар появится в «Позициях кухни» с количеством 1.',
+    target: () => document.querySelector('.search-card .search-big'),
+  },
+  {
+    view: 'purchase',
+    title: 'Кнопка «Автосвязать»',
+    text: '<strong>«Автосвязать»</strong> одним нажатием пересчитывает связи по всем позициям. Похожие написания вроде «Ред Глоб» и «Рэдглоб» связываются автоматически, если совпадает единица измерения.',
+    target: () => document.querySelector('[data-action="autolink"]') || document.querySelector('.section-actions'),
+  },
+  {
+    view: 'purchase',
+    title: 'Количество и поставщик',
+    text: 'Введите <strong>количество</strong> в строке. В колонке «Поставщик» режим <strong>«Авто»</strong> выбирает самый дешёвый связанный вариант; можно выбрать поставщика вручную. Цена и сумма пересчитаются сами.',
+    target: () => document.querySelector('#request-table tbody tr') || document.querySelector('.table-card') || document.querySelector('.view'),
+  },
+  {
+    view: 'purchase',
+    title: 'Подобрать распределение',
+    text: 'Кнопка <strong>«Подобрать распределение»</strong> помогает разложить количества между поставщиками с учётом минимальных сумм. Это подсказка — перед отправкой заказ проверьте.',
+    target: () => document.querySelector('[data-action="suggest"]') || document.querySelector('.section-actions'),
+  },
+  {
+    view: 'purchase',
+    title: 'Текст заказа поставщику',
+    text: 'Когда у поставщика есть позиции с количеством, в его карточке появляется <strong>«Текст заказа»</strong>: только «название — количество», без цен. Его можно скопировать в сообщение или скачать <strong>.txt</strong>.',
+    target: () => document.querySelector('[data-action="supplier-order-text"]') || document.querySelector('.supplier-card') || document.querySelector('.supplier-grid'),
+  },
+  {
+    view: 'purchase',
+    title: 'Убрать ненужную строку',
+    text: 'Ссылка <strong>«Убрать»</strong> удаляет позицию из «Позиций кухни» вместе с количеством. Если позиция понадобится снова — найдите её через поиск по прайсам и добавьте кнопкой «В закупку».',
+    target: () => document.querySelector('#request-table tbody tr [data-action="remove-product"]') || document.querySelector('#request-table') || document.querySelector('.view'),
+  },
+  {
+    view: 'alcohol',
+    title: 'Алкоголь и «Заказник»',
+    text: 'Вкладка <strong>«Остатки „Бонвин“»</strong> — поиск по названию или артикулу, количества, ручные строки и Excel для письма. Вкладка <strong>«Заказник»</strong> — выбор компании, количества и готовый PNG-скриншот.',
+    target: () => document.querySelector('.alcohol-tabs') || document.querySelector('.alcohol-mode-tabs') || document.querySelector('.view'),
+  },
+  {
+    view: 'purchase',
+    title: 'Пароль и доступ',
+    text: 'Вход общий для сотрудников. Пароль можно сменить кнопкой <strong>«Сменить пароль»</strong>; после смены другие устройства выйдут из системы. На этом компьютере можно оставаться в системе.',
+    target: () => document.querySelector('[data-action="change-password"]'),
+    optional: true,
+  },
+];
+
+function startTour() {
+  if (!state.data || state.tour) return;
+  if (state.modal) closeModal();
+  closePasswordDialog();
+  closeSupplierOrderText();
+  const steps = TOUR_STEPS.filter((step) => !step.optional || step.target());
+  if (!steps.length) return;
+  state.tour = {
+    steps,
+    index: -1,
+    target: null,
+    startView: state.view,
+    startFilter: state.filter,
+    startSearch: state.search,
+  };
+  state.filter = 'all';
+  state.search = '';
+  const root = $('#tour-root');
+  root.innerHTML = '<div class="tour-blocker"></div><div id="tour-spotlight" class="tour-spotlight"></div><div id="tour-card" class="tour-card" role="dialog" aria-modal="true" aria-label="Обучение работе с приложением"></div>';
+  goToTourStep(1);
+}
+
+async function goToTourStep(direction) {
+  const tour = state.tour;
+  if (!tour) return;
+  let index = tour.index + direction;
+  while (index >= 0 && index < tour.steps.length) {
+    if (!state.tour) return;
+    const step = tour.steps[index];
+    if (state.view !== step.view) {
+      state.view = step.view;
+      render();
+    }
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (!state.tour || state.tour !== tour) return;
+    const target = step.target();
+    if (target && target.getBoundingClientRect().width > 0) {
+      tour.index = index;
+      renderTourStep(step, target);
+      return;
+    }
+    index += direction;
+  }
+  closeTour();
+}
+
+function renderTourStep(step, target) {
+  const tour = state.tour;
+  if (tour.target) tour.target.classList.remove('tour-target');
+  tour.target = target;
+  target.classList.add('tour-target');
+  target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });
+  const card = $('#tour-card');
+  if (!card) return;
+  const isLast = tour.index === tour.steps.length - 1;
+  card.innerHTML = `
+    <div class="tour-top">
+      <span class="tour-progress">Шаг ${tour.index + 1} из ${tour.steps.length}</span>
+      <button type="button" class="modal-close" data-action="tour-close" aria-label="Закрыть обучение">×</button>
+    </div>
+    <p class="eyebrow">Помощь по приложению</p>
+    <h2>${esc(step.title)}</h2>
+    <p class="tour-text">${step.text}</p>
+    <div class="tour-actions">
+      <button type="button" class="btn btn-secondary btn-small" data-action="tour-prev" ${tour.index === 0 ? 'disabled' : ''}>Назад</button>
+      <button type="button" class="btn btn-primary btn-small" data-action="tour-next">${isLast ? 'Готово' : 'Далее'}</button>
+    </div>`;
+  positionTour();
+  requestAnimationFrame(positionTour);
+}
+
+function positionTour() {
+  const tour = state.tour;
+  const card = $('#tour-card');
+  const spotlight = $('#tour-spotlight');
+  if (!tour || !tour.target || !card || !spotlight) return;
+  const rect = tour.target.getBoundingClientRect();
+  const padding = 6;
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const spotLeft = Math.max(4, rect.left - padding);
+  const spotTop = Math.max(4, rect.top - padding);
+  const spotRight = Math.min(viewportWidth - 4, rect.right + padding);
+  const spotBottom = Math.min(viewportHeight - 4, rect.bottom + padding);
+  spotlight.style.left = `${spotLeft}px`;
+  spotlight.style.top = `${spotTop}px`;
+  spotlight.style.width = `${Math.max(0, spotRight - spotLeft)}px`;
+  spotlight.style.height = `${Math.max(0, spotBottom - spotTop)}px`;
+  const edge = 14;
+  const gap = 14;
+  const cardWidth = card.offsetWidth || 360;
+  const cardHeight = card.offsetHeight || 220;
+  let top;
+  if (rect.bottom + gap + cardHeight <= viewportHeight - edge) top = rect.bottom + gap;
+  else if (rect.top - gap - cardHeight >= edge) top = rect.top - gap - cardHeight;
+  else top = Math.max(edge, viewportHeight - cardHeight - edge);
+  const left = Math.min(Math.max(edge, rect.left), Math.max(edge, viewportWidth - cardWidth - edge));
+  card.style.left = `${Math.round(left)}px`;
+  card.style.top = `${Math.round(top)}px`;
+}
+
+function closeTour() {
+  const tour = state.tour;
+  if (!tour) return;
+  if (tour.target) tour.target.classList.remove('tour-target');
+  const root = $('#tour-root');
+  if (root) root.innerHTML = '';
+  state.tour = null;
+  state.view = tour.startView;
+  state.filter = tour.startFilter;
+  state.search = tour.startSearch;
+  render();
+}
+
 function showPasswordDialog() {
   const root = $('#password-root');
   if (!root) return;
@@ -2416,7 +2615,7 @@ async function autoScanIfGranted() {
 let folderScanning = false;
 function startFolderAutoScan() {
   setInterval(async () => {
-    if (document.hidden || folderScanning || !cloudToken || !state.data) return;
+    if (document.hidden || folderScanning || !cloudToken || !state.data || state.tour) return;
     folderScanning = true;
     try {
       await autoScanIfGranted();
@@ -2443,3 +2642,8 @@ async function boot() {
 
 boot();
 startFolderAutoScan();
+window.addEventListener('resize', positionTour);
+document.addEventListener('scroll', positionTour, true);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.tour) closeTour();
+});

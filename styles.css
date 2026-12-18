@@ -136,7 +136,9 @@ a { color: inherit; }
 .nav-item:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
 .nav-item.active { background: rgba(255, 255, 255, 0.12); color: #fff; font-weight: 600; }
 .nav-item .icon { width: 18px; height: 18px; flex: 0 0 18px; opacity: 0.92; }
-.password-item { margin-top: 8px; opacity: 0.86; }
+.help-item { margin-top: 8px; opacity: 0.9; }
+.help-item:hover { opacity: 1; }
+.password-item { margin-top: 4px; opacity: 0.86; }
 .password-item:hover { opacity: 1; }
 .nav-item .soon {
   margin-left: auto;
@@ -951,3 +953,36 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
   .request-table { min-width: 850px; }
   .table-card { overflow-x: auto; }
 }
+
+/* ---------- Обучающий тур «Помощь» ---------- */
+
+#tour-root { position: fixed; inset: 0; z-index: 70; pointer-events: none; }
+.tour-blocker { position: absolute; inset: 0; pointer-events: auto; cursor: default; }
+.tour-spotlight {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  border: 2px solid #e6a84a;
+  border-radius: 12px;
+  box-shadow: 0 0 0 3px rgba(230, 168, 74, 0.18), 0 0 0 9999px rgba(10, 24, 18, 0.58);
+  transition: left 0.18s ease, top 0.18s ease, width 0.18s ease, height 0.18s ease;
+}
+.tour-card {
+  position: fixed;
+  z-index: 2;
+  width: min(370px, calc(100vw - 28px));
+  padding: 16px 20px 18px;
+  pointer-events: auto;
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 24px 70px rgba(5, 18, 12, 0.35);
+}
+.tour-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.tour-progress { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; }
+.tour-card .eyebrow { margin: 8px 0 2px; color: var(--accent-dark); }
+.tour-card h2 { margin: 0 0 8px; color: var(--ink); font-family: var(--serif); font-size: 24px; line-height: 1.15; }
+.tour-text { margin: 0; color: #56665b; font-size: 13px; line-height: 1.55; }
+.tour-text strong { color: var(--ink); font-weight: 650; }
+.tour-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 16px; }
+.tour-actions .btn { min-width: 90px; }
+.tour-target { outline: 3px solid var(--accent); outline-offset: 3px; }

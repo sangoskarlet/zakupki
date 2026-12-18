@@ -53,6 +53,7 @@ const ICONS = {
   download: '<path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.6-8.6M15 8l3 3M18 5l2.5 2.5"/>',
 };
 
 function icon(name, className = 'icon') {
@@ -262,6 +263,10 @@ function renderSidebar() {
         )
         .join('')}
     </nav>
+    <button class="nav-item password-item" data-action="change-password" aria-label="Сменить пароль">
+      ${icon('key')}
+      <span>Сменить пароль</span>
+    </button>
     <div class="sidebar-foot">
       <p class="eyebrow">${isAlcohol ? 'Папка остатков' : 'Папка прайсов'}</p>
       <button class="folder-path" data-action="copy-path" title="${esc(folder)}">${esc(visiblePath)}</button>
@@ -1833,6 +1838,18 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (action === 'close-modal') return closeModal();
+  if (action === 'change-password') {
+    showPasswordDialog();
+    return undefined;
+  }
+  if (action === 'password-close') {
+    closePasswordDialog();
+    return undefined;
+  }
+  if (action === 'password-backdrop') {
+    if (event.target === actionButton) closePasswordDialog();
+    return undefined;
+  }
   if (action === 'photo') return $('#photo-input').click();
   if (action === 'pick-folder') return chooseFolder(actionButton.dataset.kind);
   if (action === 'scan') return scanFolder();
@@ -1996,6 +2013,98 @@ $('#photo-input').addEventListener('change', async (event) => {
   await uploadPhotos(files);
 });
 
+function showPasswordDialog() {
+  const root = $('#password-root');
+  if (!root) return;
+  root.innerHTML = `
+    <div class="modal-backdrop" data-action="password-backdrop">
+      <div class="modal password-modal" role="dialog" aria-modal="true" aria-labelledby="password-dialog-title">
+        <div class="modal-head">
+          <div><p class="eyebrow">Настройки доступа</p><h2 id="password-dialog-title">Сменить пароль</h2></div>
+          <button type="button" class="modal-close" data-action="password-close" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-note">После смены пароля другие устройства выйдут из приложения — на них нужно будет снова войти с новым паролем. Это устройство останется в системе.</p>
+          <form id="password-form" novalidate>
+            <label class="password-field">Текущий пароль
+              <input id="password-current" type="password" autocomplete="current-password" required autofocus>
+            </label>
+            <label class="password-field">Новый пароль
+              <input id="password-new" type="password" autocomplete="new-password" minlength="8" required>
+            </label>
+            <label class="password-field">Повторите новый пароль
+              <input id="password-repeat" type="password" autocomplete="new-password" minlength="8" required>
+            </label>
+            <p class="password-hint">Не менее 8 символов. Пароль можно сменить в любой момент — например, если его узнал кто-то лишний.</p>
+            <div id="password-error" class="password-error" hidden></div>
+            <div class="password-actions">
+              <button type="button" class="btn btn-secondary" data-action="password-close">Отмена</button>
+              <button type="submit" class="btn btn-primary" id="password-save">Сохранить пароль</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>`;
+  $('#password-form').addEventListener('submit', changePassword);
+  $('#password-current')?.focus();
+}
+
+function closePasswordDialog() {
+  const root = $('#password-root');
+  if (root) root.innerHTML = '';
+}
+
+async function changePassword(event) {
+  event.preventDefault();
+  const errorElement = $('#password-error');
+  const saveButton = $('#password-save');
+  const showError = (message) => {
+    errorElement.textContent = message;
+    errorElement.hidden = false;
+  };
+  errorElement.hidden = true;
+  const currentPassword = $('#password-current').value;
+  const newPassword = $('#password-new').value;
+  const repeatPassword = $('#password-repeat').value;
+  if (!currentPassword) return showError('Введите текущий пароль.');
+  if (newPassword.length < 8 || newPassword.trim().length < 8) {
+    return showError('Новый пароль должен содержать не менее 8 символов.');
+  }
+  if (newPassword !== repeatPassword) return showError('Новый пароль и подтверждение не совпадают.');
+  if (newPassword === currentPassword) return showError('Новый пароль совпадает с текущим.');
+  saveButton.disabled = true;
+  saveButton.textContent = 'Сохраняю…';
+  try {
+    const result = await cloudPost({
+      action: 'change-password',
+      token: cloudToken,
+      currentPassword,
+      newPassword,
+    });
+    if (!result.ok) {
+      if (result.code === 'AUTH') {
+        closePasswordDialog();
+        cloudToken = '';
+        localStorage.removeItem(TOKEN_KEY);
+        showLogin('Сессия истекла — войдите снова.');
+        return;
+      }
+      showError(result.error || 'Не удалось сменить пароль');
+      saveButton.disabled = false;
+      saveButton.textContent = 'Сохранить пароль';
+      return;
+    }
+    cloudToken = result.token;
+    localStorage.setItem(TOKEN_KEY, cloudToken);
+    closePasswordDialog();
+    toast('Пароль изменён. На других устройствах нужно войти с новым паролем.');
+  } catch (error) {
+    showError(error.message || 'Нет связи с сервером');
+    saveButton.disabled = false;
+    saveButton.textContent = 'Сохранить пароль';
+  }
+}
+
 function showLogin(message = '') {
   const root = $('#login-root');
   if (!root) return;
@@ -2014,7 +2123,7 @@ function showLogin(message = '') {
           <div id="login-error" class="login-error" ${message ? '' : 'hidden'}>${esc(message)}</div>
           <button class="btn btn-primary" id="login-submit" type="submit">Войти</button>
         </form>
-        <p class="login-foot">Доступ к данным только у сотрудников. Если забыли пароль — его можно сменить в настройках облачного скрипта.</p>
+        <p class="login-foot">Доступ к данным только у сотрудников. Пароль можно сменить в приложении после входа: «Сменить пароль» в левом меню.</p>
       </div>
     </div>`;
   const form = $('#login-form');

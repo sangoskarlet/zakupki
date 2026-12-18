@@ -136,6 +136,8 @@ a { color: inherit; }
 .nav-item:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
 .nav-item.active { background: rgba(255, 255, 255, 0.12); color: #fff; font-weight: 600; }
 .nav-item .icon { width: 18px; height: 18px; flex: 0 0 18px; opacity: 0.92; }
+.password-item { margin-top: 8px; opacity: 0.86; }
+.password-item:hover { opacity: 1; }
 .nav-item .soon {
   margin-left: auto;
   font-size: 10px;
@@ -674,6 +676,13 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
 .link-row:last-child { border-bottom: 0; }
 .link-row .btn { justify-self: end; }
 .modal-message { margin-top: 8px; padding: 8px 11px; border-radius: 9px; background: var(--danger-soft); color: var(--danger); font-size: 12px; }
+.password-modal { width: min(470px, 100%); }
+.password-field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.password-field input { width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); outline: none; font-size: 15px; font-weight: 400; }
+.password-field input:focus { border-color: #adc7b8; box-shadow: 0 0 0 3px rgba(63, 139, 97, 0.1); }
+.password-hint { margin: 0 0 12px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.password-error { margin: 0 0 12px; padding: 9px 11px; border-radius: 9px; background: var(--danger-soft); color: var(--danger); font-size: 12px; }
+.password-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 /* ---------- Тост и загрузка ---------- */
 

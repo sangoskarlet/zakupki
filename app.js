@@ -77,6 +77,7 @@ const moneyFormat2 = new Intl.NumberFormat('ru-RU', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
+const qtyFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 
 function money(value) {
   const number = Number(value) || 0;
@@ -136,6 +137,112 @@ function supplierById(id) {
 
 function supplierName(id) {
   return supplierById(id)?.name || id;
+}
+
+function supplierOrderRows(supplierId) {
+  return state.data.plan.rows.filter(
+    (row) => Number(row.qty) > 0 && row.resolvedSupplierId === supplierId,
+  );
+}
+
+function supplierOrderText(supplierId) {
+  const supplier = supplierById(supplierId);
+  const rows = supplierOrderRows(supplierId);
+  if (!supplier || !rows.length) return '';
+  const lines = rows.map((row) => {
+    const qty = qtyFormat.format(Number(row.qty));
+    return `${row.name} — ${qty}${row.unit ? ` ${row.unit}` : ''}`;
+  });
+  return [`Заказ ${supplier.name} на ${shortDate(state.data.today)}`, '', ...lines].join('\n');
+}
+
+function showSupplierOrderText(supplierId) {
+  const supplier = supplierById(supplierId);
+  const rows = supplierOrderRows(supplierId);
+  const text = supplierOrderText(supplierId);
+  if (!supplier || !rows.length || !text) {
+    toast('У этого поставщика пока нет позиций с количеством.', 'error');
+    return;
+  }
+  const root = $('#order-text-root');
+  if (!root) return;
+  const info = state.data.plan.supplierTotals[supplierId];
+  root.innerHTML = `
+    <div class="modal-backdrop" data-action="order-text-backdrop">
+      <div class="modal order-text-modal" role="dialog" aria-modal="true" aria-labelledby="order-text-title">
+        <div class="modal-head">
+          <div><p class="eyebrow">Текст для отправки поставщику</p><h2 id="order-text-title">Заказ · ${esc(supplier.name)}</h2></div>
+          <button type="button" class="modal-close" data-action="order-text-close" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-note">${rows.length} поз. · ${money(info.total)} ₽ · только позиции этого поставщика, без цен. Текст можно скопировать в сообщение или скачать файлом.</p>
+          <textarea class="order-text" id="order-text-content" readonly aria-label="Текст заказа">${esc(text)}</textarea>
+          <div class="order-text-actions">
+            <button type="button" class="btn btn-primary" data-action="order-text-copy" data-supplier-id="${esc(supplierId)}">${icon('list')} Скопировать</button>
+            <button type="button" class="btn btn-secondary" data-action="order-text-download" data-supplier-id="${esc(supplierId)}">${icon('download')} Скачать .txt</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  $('#order-text-content')?.focus();
+}
+
+function closeSupplierOrderText() {
+  const root = $('#order-text-root');
+  if (root) root.innerHTML = '';
+}
+
+async function copySupplierOrderText(supplierId) {
+  const text = supplierOrderText(supplierId);
+  if (!text) return;
+  const area = $('#order-text-content');
+  let copied = false;
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      // В некоторых браузерах/встроенных окнах системный буфер недоступен — пробуем запасной способ.
+    }
+  }
+  if (!copied && area) {
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, text.length);
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+  }
+  if (copied) {
+    toast(`Текст заказа «${supplierName(supplierId)}» скопирован — можно вставлять в сообщение.`);
+  } else {
+    if (area) {
+      area.focus();
+      area.select();
+      area.setSelectionRange(0, text.length);
+    }
+    toast('Не удалось скопировать автоматически — выделите текст и скопируйте вручную.', 'error');
+  }
+}
+
+function downloadSupplierOrderText(supplierId) {
+  const text = supplierOrderText(supplierId);
+  if (!text) return;
+  const supplier = supplierById(supplierId);
+  const safeName = (supplier?.name || supplierId).replace(/[\\/:*?"<>|]/g, ' ');
+  const fileName = `Заказ ${safeName} ${shortDayMonth(state.data.today)}.txt`;
+  const blob = new Blob(['\ufeff', text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast(`Файл скачан: ${fileName}`);
 }
 
 function supplierDot(supplierId) {
@@ -314,6 +421,7 @@ function supplierCard(supplier) {
       <div class="supplier-money"><strong>${money(info.total)}</strong><span>₽ в текущей заявке</span></div>
       <div class="progress" aria-hidden="true"><div style="width:${percent}%"></div></div>
       <div class="supplier-state">${stateText}</div>
+      ${info.used ? `<div class="supplier-actions"><button type="button" class="btn btn-secondary btn-small supplier-order-button" data-action="supplier-order-text" data-supplier-id="${esc(supplier.id)}">${icon('list')} Текст заказа</button></div>` : ''}
     </article>`;
 }
 
@@ -1849,6 +1957,24 @@ document.addEventListener('click', async (event) => {
   if (action === 'password-backdrop') {
     if (event.target === actionButton) closePasswordDialog();
     return undefined;
+  }
+  if (action === 'supplier-order-text') {
+    showSupplierOrderText(actionButton.dataset.supplierId);
+    return undefined;
+  }
+  if (action === 'order-text-close') {
+    closeSupplierOrderText();
+    return undefined;
+  }
+  if (action === 'order-text-backdrop') {
+    if (event.target === actionButton) closeSupplierOrderText();
+    return undefined;
+  }
+  if (action === 'order-text-copy') {
+    return copySupplierOrderText(actionButton.dataset.supplierId);
+  }
+  if (action === 'order-text-download') {
+    return downloadSupplierOrderText(actionButton.dataset.supplierId);
   }
   if (action === 'photo') return $('#photo-input').click();
   if (action === 'pick-folder') return chooseFolder(actionButton.dataset.kind);

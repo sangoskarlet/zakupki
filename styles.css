@@ -367,6 +367,8 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
 }
 .supplier-state .reached-text { color: var(--ok); font-weight: 600; }
 .supplier-state .shortfall-text { color: var(--warn); font-weight: 600; }
+.supplier-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.supplier-order-button .icon { width: 14px; height: 14px; }
 .supplier-empty { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
 
 .supplier-terms { margin-top: 11px; padding-top: 10px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 11px; line-height: 1.4; }
@@ -683,6 +685,23 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
 .password-hint { margin: 0 0 12px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .password-error { margin: 0 0 12px; padding: 9px 11px; border-radius: 9px; background: var(--danger-soft); color: var(--danger); font-size: 12px; }
 .password-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.order-text-modal { width: min(650px, 100%); }
+.order-text {
+  display: block;
+  width: 100%;
+  min-height: 280px;
+  max-height: 55vh;
+  padding: 15px 16px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fbfaf5;
+  color: var(--ink);
+  font: 14px/1.65 var(--font);
+  white-space: pre-wrap;
+  resize: vertical;
+}
+.order-text:focus { outline: none; border-color: #b8c9bf; box-shadow: 0 0 0 3px rgba(63, 139, 97, 0.08); }
+.order-text-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 
 /* ---------- Тост и загрузка ---------- */
 

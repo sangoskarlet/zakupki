@@ -1141,3 +1141,20 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
   .photo-review-top { flex-direction: column; gap: 4px; }
   .photo-actions .btn { flex: 1 1 auto; }
 }
+
+/* ---------- Перенос из «Заказника» в заказ «Бонвин» ---------- */
+
+.transfer-modal { width: min(1080px, 100%); }
+.transfer-modal .photo-review-head,
+.transfer-modal .photo-review-row { grid-template-columns: minmax(0, 1.05fr) 116px minmax(0, 1.55fr); }
+.transfer-modal .photo-review-row { align-items: start; }
+.transfer-modal .photo-review-product { min-width: 0; }
+.zt-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 4px; }
+.zt-stock-warning { margin-top: 5px; color: var(--danger); font-size: 11px; font-weight: 600; }
+.zt-stock-capped { color: var(--warn); }
+
+@media (max-width: 720px) {
+  .transfer-modal .photo-review-head { display: none; }
+  .transfer-modal .photo-review-row { grid-template-columns: minmax(0, 1fr) 118px; }
+  .transfer-modal .photo-target-select { grid-column: 1 / -1; }
+}

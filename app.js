@@ -35,6 +35,7 @@ const state = {
   metroSearch: '',
   metroOnlyFilled: false,
   photo: null,
+  zakaznikTransfer: null,
   aiModal: null,
   modal: null,
   priceReq: 0,
@@ -1007,10 +1008,12 @@ function renderZakaznik() {
   const z = d.zakaznik;
   const companies = z.companies || [];
   const syncButton = `<button class="btn btn-secondary" data-action="zakaznik-sync">${icon('refresh')} Обновить из Google</button>`;
+  const transferSelected = z.summary?.positions || 0;
+  const transferButton = `<button class="btn btn-primary" data-action="zakaznik-to-alcohol" ${transferSelected ? '' : 'disabled'} title="Перенести позиции с количеством в черновик заказа «Бонвин»">${icon('cart')} Перенести в заказ «Бонвин»</button>`;
   const header = `
     <header class="topbar">
       <div><p class="eyebrow">Встроенный «Заказник»</p><h1>Заказ по компаниям</h1></div>
-      <div class="topbar-actions">${syncButton}</div>
+      <div class="topbar-actions">${transferButton}${syncButton}</div>
     </header>${renderAlcoholTabs()}`;
   if (!z.items.length) {
     return `${header}
@@ -1091,7 +1094,7 @@ function renderZakaznik() {
         <div class="summary-issues">${summaryChip}</div>
       </div>
     </div>
-    <div class="notice info alcohol-note">${icon('check')}<div><strong>Отправляешь скриншот сам.</strong> В изображение попадут только выбранная компания и строки с количеством больше нуля. Кнопка «Скриншот» скачает готовый PNG с названием, артикулом и количеством.</div></div>`;
+    <div class="notice info alcohol-note">${icon('check')}<div><strong>Отправляешь скриншот сам.</strong> В изображение попадут только выбранная компания и строки с количеством больше нуля. Кнопка «Скриншот» скачает готовый PNG с названием, артикулом и количеством. Кнопка <strong>«Перенести в заказ „Бонвин“»</strong> откроет окно проверки и добавит отмеченные количества в «Остатки „Бонвин“ → Заказ к отправке»: совпавшие с остатками позиции — с артикулом, остальные можно добавить вручную или пропустить.</div></div>`;
 }
 
 function applyZakaznikFilters() {
@@ -2631,6 +2634,242 @@ async function forgetAiKey() {
   }
 }
 
+/* ---------- Перенос из «Заказника» в заказ «Бонвин» ---------- */
+
+function ztransferCandidate(entry, articleKey) {
+  return (entry.candidates || []).find((candidate) => candidate.articleKey === articleKey) || null;
+}
+
+function ztransferTargetOptions(entry) {
+  let html = '';
+  for (const candidate of entry.candidates || []) {
+    const scoreLabel =
+      candidate.method === 'article'
+        ? 'артикул совпал'
+        : candidate.score >= 0.5
+          ? `${Math.round(Number(candidate.score) * 100)}%`
+          : '';
+    let label = `В остатках: ${candidate.name} · свободно ${candidate.stock}`;
+    if (candidate.inDraftQty) label += ` · уже в заказе ${candidate.inDraftQty}`;
+    if (scoreLabel) label += ` · ${scoreLabel}`;
+    html += `<option value="${esc(candidate.articleKey)}" ${entry.target === candidate.articleKey ? 'selected' : ''}>${esc(label)}</option>`;
+  }
+  html += `<option value="__manual__" ${entry.target === '__manual__' ? 'selected' : ''}>Вручную: ${esc(entry.name)}${entry.article ? ` · арт. ${esc(entry.article)}` : ''}</option>`;
+  html += `<option value="__skip__" ${entry.target === '__skip__' ? 'selected' : ''}>Пропустить</option>`;
+  return html;
+}
+
+function ztransferRow(entry) {
+  const skipped = entry.target === '__skip__';
+  const sourceQty = Number(entry.sourceQty ?? entry.qty) || 0;
+  const selectedCandidate =
+    entry.target !== '__manual__' && entry.target !== '__skip__'
+      ? ztransferCandidate(entry, entry.target)
+      : null;
+  const typeChip = entry.confident
+    ? `<span class="chip ok">${entry.matchMethod === 'article' ? 'по артикулу' : 'по названию'}</span>`
+    : '<span class="chip warn">проверьте</span>';
+  const metaParts = [`<span>В «Заказнике»: ${sourceQty} бут.</span>`];
+  if (entry.article) metaParts.push(`<span>арт. ${esc(entry.article)}</span>`);
+  if (entry.category) metaParts.push(`<span>${esc(entry.category)}</span>`);
+  let stockNote = '';
+  if (selectedCandidate) {
+    const requested = Number(entry.qty) || 0;
+    if (requested > selectedCandidate.stock) {
+      stockNote = `<div class="zt-stock-warning">Свободно только ${selectedCandidate.stock} — уменьшите количество.</div>`;
+    } else if (sourceQty > requested) {
+      stockNote = `<div class="zt-stock-warning zt-stock-capped">В «Заказнике» ${sourceQty} — свободно ${selectedCandidate.stock}; подставлено ${requested}.</div>`;
+    }
+  }
+  return `
+    <div class="photo-review-row ${skipped ? 'is-skipped' : ''}" data-ztransfer-row="${esc(entry.id)}">
+      <div class="photo-review-product">
+        <div class="zt-tags"><span class="chip neutral">${esc(entry.company || '—')}</span>${typeChip}</div>
+        <div class="product-name">${esc(entry.name)}</div>
+        <div class="photo-entry-meta">${metaParts.join('')}</div>
+        ${stockNote}
+      </div>
+      <div class="photo-review-qty">
+        <input class="qty-input" data-ztransfer-qty type="number" min="1" step="1" inputmode="numeric" value="${esc(String(entry.qty))}" aria-label="Количество: ${esc(entry.name)}">
+        <span class="photo-unit">бут.</span>
+      </div>
+      <select class="photo-target-select" data-ztransfer-target aria-label="Куда перенести: ${esc(entry.name)}">
+        ${ztransferTargetOptions(entry)}
+      </select>
+    </div>`;
+}
+
+function renderZakaznikTransferDialog() {
+  const root = $('#zakaznik-transfer-root');
+  if (!root) return;
+  const t = state.zakaznikTransfer;
+  if (!t) {
+    root.innerHTML = '';
+    return;
+  }
+  let body = '';
+  if (t.stage === 'loading') {
+    body = `
+      <div class="photo-progress" role="status"><span class="photo-spinner" aria-hidden="true"></span><div><strong>Подбираю позиции в остатках «Бонвин»…</strong><div class="muted small">Проверяю артикулы и названия выбранных позиций «Заказника».</div></div></div>`;
+  } else if (t.stage === 'error') {
+    body = `
+      <div class="modal-message">${esc(t.error || 'Не удалось подготовить перенос.')}</div>
+      <div class="photo-actions">
+        <button type="button" class="btn btn-secondary" data-action="ztransfer-close">Закрыть</button>
+        <button type="button" class="btn btn-primary" data-action="ztransfer-retry">Повторить</button>
+      </div>`;
+  } else if (t.stage === 'review') {
+    const entries = t.entries || [];
+    const result = t.result || { summary: {}, existing: {} };
+    const summary = result.summary || {};
+    const existing = result.existing || {};
+    const byCompany = new Map();
+    for (const entry of entries) {
+      const name = entry.company || '—';
+      byCompany.set(name, (byCompany.get(name) || 0) + 1);
+    }
+    const companyText = [...byCompany.entries()].map(([name, count]) => `${name}: ${count}`).join(' · ');
+    const activeCount = entries.filter((entry) => entry.target !== '__skip__').length;
+    const hasExisting = Number(existing.positions) > 0;
+    const replaceLabel = hasExisting
+      ? `Заменить текущий заказ «Бонвин» (очистить ${existing.positions} поз. · ${existing.bottles} бут.)`
+      : 'Заменить текущий заказ «Бонвин» (он сейчас пуст)';
+    body = `
+      ${t.error ? `<div class="modal-message">${esc(t.error)}</div>` : ''}
+      <p class="modal-note">В «Заказнике» выбрано <strong>${summary.selectedCount || entries.length} поз. · ${summary.totalBottles || 0} бут.</strong>${companyText ? ` (${esc(companyText)})` : ''}. Уверенно сопоставлено с остатками: <strong>${summary.confidentCount || 0}</strong>, требуют выбора: <strong>${summary.manualCount || 0}</strong>.</p>
+      <div class="photo-review-hint">${icon('alert')}<div>Проверьте сопоставление. Где совпал артикул или название — позиция уже выбрана из остатков; в колонке «Куда перенести» можно выбрать другой вариант. Где совпадения нет, по умолчанию будет добавлена ручная строка с названием и артикулом из «Заказника» — так она тоже попадёт в Excel. Ненужные строки выберите «Пропустить».</div></div>
+      <div class="photo-review-head transfer-review-head"><span>Товар из «Заказника»</span><span>Кол-во</span><span>Куда перенести</span></div>
+      <div class="photo-review-list transfer-list">${entries.map(ztransferRow).join('')}</div>
+      <div class="photo-options">
+        <label class="photo-replace"><input type="checkbox" id="ztransfer-replace" data-ztransfer-replace ${t.replace ? 'checked' : ''}> ${esc(replaceLabel)}</label>
+        <p class="password-hint">Если снять галочку, позиции добавятся к текущему заказу «Бонвин», а количество в уже существующих строках заменится на указанное здесь. Ручные строки «Заказника» попадут в тот же Excel для письма.</p>
+      </div>
+      <div class="photo-actions">
+        <button type="button" class="btn btn-secondary" data-action="ztransfer-close">Отмена</button>
+        <button type="button" class="btn btn-primary" data-action="ztransfer-apply" ${activeCount ? '' : 'disabled'}>Перенести в заказ «Бонвин»</button>
+      </div>`;
+  } else if (t.stage === 'applying') {
+    body = `
+      <div class="photo-progress" role="status"><span class="photo-spinner" aria-hidden="true"></span><div><strong>Переношу в заказ «Бонвин»…</strong><div class="muted small">Позиции и ручные строки сохраняются в облаке.</div></div></div>`;
+  }
+  root.innerHTML = `
+    <div class="modal-backdrop" data-action="ztransfer-backdrop">
+      <div class="modal photo-modal transfer-modal" role="dialog" aria-modal="true" aria-labelledby="ztransfer-title">
+        <div class="modal-head">
+          <div><p class="eyebrow">Из «Заказника» в остатки «Бонвин»</p><h2 id="ztransfer-title">Перенос в заказ «Бонвин»</h2></div>
+          <button type="button" class="modal-close" data-action="ztransfer-close" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">${body}</div>
+      </div>
+    </div>`;
+}
+
+async function openZakaznikTransfer() {
+  state.zakaznikTransfer = { stage: 'loading', error: '', result: null, entries: [], replace: true };
+  renderZakaznikTransferDialog();
+  try {
+    const response = await api('/api/zakaznik/to-alcohol/preview', { method: 'POST', body: {} });
+    const t = state.zakaznikTransfer;
+    if (!t) return;
+    const result = response.result || {};
+    t.result = result;
+    t.entries = (result.items || []).map((item) => {
+      let target = item.confident && item.suggestedArticleKey ? item.suggestedArticleKey : '__manual__';
+      let qty = item.qty;
+      if (target !== '__manual__') {
+        const candidate = ztransferCandidate(item, target);
+        if (candidate && qty > candidate.stock) qty = candidate.stock;
+      }
+      return { ...item, sourceQty: item.qty, target, qty };
+    });
+    t.stage = 'review';
+    renderZakaznikTransferDialog();
+  } catch (error) {
+    const t = state.zakaznikTransfer;
+    if (!t) return;
+    t.stage = 'error';
+    t.error = error.message || 'Не удалось подготовить перенос в заказ «Бонвин».';
+    renderZakaznikTransferDialog();
+  }
+}
+
+function closeZakaznikTransferDialog() {
+  state.zakaznikTransfer = null;
+  const root = $('#zakaznik-transfer-root');
+  if (root) root.innerHTML = '';
+}
+
+async function applyZakaznikTransfer() {
+  const t = state.zakaznikTransfer;
+  if (!t || t.stage !== 'review') return;
+  const rows = [...document.querySelectorAll('#zakaznik-transfer-root [data-ztransfer-row]')];
+  const entries = [];
+  for (const row of rows) {
+    const entry = t.entries.find((candidate) => candidate.id === row.dataset.ztransferRow);
+    if (!entry) continue;
+    const target = row.querySelector('[data-ztransfer-target]').value;
+    if (target === '__skip__') {
+      entries.push({ target: 'skip' });
+      continue;
+    }
+    const qtyText = row.querySelector('[data-ztransfer-qty]').value.trim().replace(',', '.');
+    const qty = Number(qtyText);
+    if (!qtyText || !Number.isInteger(qty) || qty <= 0) {
+      toast(`Проверьте количество в строке «${entry.name}»: нужно целое число больше нуля.`, 'error');
+      row.querySelector('[data-ztransfer-qty]')?.focus();
+      return;
+    }
+    if (target === '__manual__') {
+      entries.push({ target: 'manual', name: entry.name, article: entry.article || '', qty });
+      continue;
+    }
+    const candidate = ztransferCandidate(entry, target);
+    if (!candidate) {
+      toast(`Не найдена позиция остатков для «${entry.name}».`, 'error');
+      return;
+    }
+    if (qty > candidate.stock) {
+      toast(`«${candidate.name}»: свободно только ${candidate.stock} шт. — уменьшите количество.`, 'error');
+      row.querySelector('[data-ztransfer-qty]')?.focus();
+      return;
+    }
+    entries.push({ target: 'stock', articleKey: target, qty });
+  }
+  if (!entries.some((entry) => entry.target !== 'skip')) {
+    toast('Нет строк для переноса в заказ «Бонвин».', 'error');
+    return;
+  }
+  t.replace = Boolean($('#ztransfer-replace')?.checked);
+  t.stage = 'applying';
+  t.error = '';
+  renderZakaznikTransferDialog();
+  try {
+    const response = await api('/api/zakaznik/to-alcohol/apply', {
+      method: 'POST',
+      body: { replace: t.replace, entries },
+    });
+    if (state.zakaznikTransfer !== t) return;
+    state.data = response.state;
+    state.zakaznikTransfer = null;
+    const root = $('#zakaznik-transfer-root');
+    if (root) root.innerHTML = '';
+    state.view = 'alcohol';
+    state.alcoholMode = 'stock';
+    render();
+    const result = response.result || {};
+    const message = `В заказ «Бонвин» перенесено: ${result.applied || 0} поз. · ${result.bottles || 0} бут.${result.skipped ? ` Пропущено: ${result.skipped}.` : ''}`;
+    toast(message);
+    if (Array.isArray(result.warnings) && result.warnings.length) {
+      toast(`${message} ${result.warnings.join(' ')}`, 'error');
+    }
+  } catch (error) {
+    if (state.zakaznikTransfer !== t) return;
+    t.stage = 'review';
+    t.error = error.message || 'Не удалось перенести позиции в заказ «Бонвин».';
+    renderZakaznikTransferDialog();
+  }
+}
+
 async function copyPriceFolder() {
   const isAlcohol = state.view === 'alcohol';
   const folder = isAlcohol ? state.data.alcoholFolder : state.data.priceFolder;
@@ -2805,6 +3044,17 @@ document.addEventListener('click', async (event) => {
   if (action === 'zakaznik-sync') return syncZakaznik();
   if (action === 'zakaznik-scan') return scanZakaznik();
   if (action === 'zakaznik-clear') return clearZakaznikCompany(state.zakaznikCompany);
+  if (action === 'zakaznik-to-alcohol') return openZakaznikTransfer();
+  if (action === 'ztransfer-close') {
+    closeZakaznikTransferDialog();
+    return undefined;
+  }
+  if (action === 'ztransfer-backdrop') {
+    if (event.target === actionButton) closeZakaznikTransferDialog();
+    return undefined;
+  }
+  if (action === 'ztransfer-apply') return applyZakaznikTransfer();
+  if (action === 'ztransfer-retry') return openZakaznikTransfer();
   if (action === 'remove-photo') return removePhoto(actionButton.dataset.photoId);
   if (action === 'copy-path') return copyPriceFolder();
   if (action === 'match') return openMatch(actionButton.dataset.productId);
@@ -2817,6 +3067,24 @@ document.addEventListener('click', async (event) => {
 });
 
 document.addEventListener('change', (event) => {
+  if (event.target.matches('[data-ztransfer-target]')) {
+    const row = event.target.closest('[data-ztransfer-row]');
+    const t = state.zakaznikTransfer;
+    if (row && t && t.stage === 'review') {
+      const entry = t.entries.find((candidate) => candidate.id === row.dataset.ztransferRow);
+      if (entry) {
+        const qtyInput = row.querySelector('[data-ztransfer-qty]');
+        if (qtyInput) entry.qty = qtyInput.value;
+        entry.target = event.target.value;
+      }
+      renderZakaznikTransferDialog();
+    }
+    return;
+  }
+  if (event.target.matches('[data-ztransfer-replace]')) {
+    if (state.zakaznikTransfer) state.zakaznikTransfer.replace = event.target.checked;
+    return;
+  }
   if (event.target.matches('[data-photo-target]')) {
     const row = event.target.closest('[data-photo-entry]');
     if (row && state.photo) {
@@ -2897,6 +3165,15 @@ document.addEventListener('change', (event) => {
 });
 
 document.addEventListener('input', (event) => {
+  if (event.target.matches('[data-ztransfer-qty]')) {
+    const row = event.target.closest('[data-ztransfer-row]');
+    const t = state.zakaznikTransfer;
+    if (row && t) {
+      const entry = t.entries.find((candidate) => candidate.id === row.dataset.ztransferRow);
+      if (entry) entry.qty = event.target.value;
+    }
+    return;
+  }
   if (event.target.id === 'request-search') {
     state.search = event.target.value;
     applyPurchaseFilters();
@@ -2939,6 +3216,10 @@ document.addEventListener('input', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && state.aiModal) {
     closeAiSettings();
+    return;
+  }
+  if (event.key === 'Escape' && state.zakaznikTransfer) {
+    closeZakaznikTransferDialog();
     return;
   }
   if (event.key === 'Escape' && state.photo) {

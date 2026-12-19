@@ -986,3 +986,158 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
 .tour-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 16px; }
 .tour-actions .btn { min-width: 90px; }
 .tour-target { outline: 3px solid var(--accent); outline-offset: 3px; }
+
+/* ---------- Заказ МЕТРО ---------- */
+
+.metro-table th.col-metro-num,
+.metro-table td.col-metro-num { width: 48px; padding-left: 18px; padding-right: 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.metro-table td.col-qty { width: 120px; }
+.metro-table td .qty-input { width: 88px; }
+.metro-table tbody tr.has-qty { background: #f6fbf7; }
+.metro-table tbody tr.has-qty:hover { background: #eff7f1; }
+
+/* ---------- Заполнение по фото ---------- */
+
+#ai-root { position: relative; }
+.ai-backdrop { z-index: 62; }
+.photo-modal { width: min(980px, 100%); max-height: min(920px, 94vh); }
+.photo-modal .modal-body { padding-bottom: 24px; }
+.photo-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #faf8f2;
+  font-size: 12px;
+}
+.photo-setup.ready { background: var(--ok-soft); border-color: #cfe5d9; }
+.photo-setup.need { background: var(--warn-soft); border-color: #f0dcc4; }
+.photo-setup > div { display: flex; align-items: center; gap: 8px; }
+.photo-setup .btn-link { white-space: nowrap; }
+.photo-choose { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 4px 0 18px; }
+.photo-choose .btn { padding-inline: 18px; }
+.photo-choose .password-hint { margin: 0; max-width: 720px; }
+.photo-tips { padding: 11px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fbfaf4; color: #56635b; font-size: 12px; }
+.photo-tips ul { margin: 5px 0 0; padding-left: 18px; }
+.photo-progress {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fbfaf4;
+}
+.photo-spinner {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border: 3px solid #e2dac9;
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: photo-spin 0.9s linear infinite;
+}
+@keyframes photo-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .photo-spinner { animation-duration: 2.4s; } }
+.photo-preview {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 420px;
+  margin-top: 14px;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f4f1e7;
+}
+.photo-original summary { cursor: pointer; color: var(--forest-2); font-size: 12px; font-weight: 600; padding: 6px 0; }
+.photo-original[open] .photo-preview { max-height: 66vh; }
+.photo-review-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 10px; }
+.photo-notes {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--warn-soft);
+  color: #72501f;
+  font-size: 12px;
+}
+.photo-notes ul { margin: 4px 0 0; padding-left: 18px; }
+.photo-notes-list { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+.photo-review-hint {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid #dfe9df;
+  border-radius: 11px;
+  background: #f4f7f3;
+  color: #425949;
+  font-size: 12px;
+}
+.photo-review-hint .icon,
+.photo-notes > .icon { margin-top: 1px; flex: 0 0 16px; }
+.photo-review-head,
+.photo-review-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) 132px minmax(0, 1.25fr);
+  gap: 10px;
+  align-items: center;
+}
+.photo-review-head {
+  padding: 2px 10px 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.photo-review-list { margin-bottom: 14px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; }
+.photo-review-row { padding: 10px 12px; border-bottom: 1px solid var(--line-soft); background: #fff; }
+.photo-review-row:last-child { border-bottom: 0; }
+.photo-review-row.is-skipped { opacity: 0.5; background: #faf9f5; }
+.photo-entry-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 4px; color: var(--muted); font-size: 11px; }
+.photo-review-qty { display: flex; align-items: center; gap: 6px; }
+.photo-review-qty .qty-input { width: 86px; }
+.photo-unit { min-width: 24px; color: var(--muted); font-size: 12px; }
+.photo-target-select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 7px 8px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+.photo-target-select:focus { border-color: #adc7b8; box-shadow: 0 0 0 3px rgba(63, 139, 97, 0.1); }
+.photo-options { margin-bottom: 14px; }
+.photo-replace { display: flex; align-items: flex-start; gap: 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
+.photo-replace input { width: 16px; height: 16px; margin-top: 2px; accent-color: var(--forest-2); }
+.photo-options .password-hint { margin: 6px 0 0 24px; }
+.photo-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.photo-empty { padding-top: 4px; }
+.photo-empty > strong { font-family: var(--serif); font-size: 21px; }
+.ai-forget { color: var(--danger); margin-right: auto; }
+
+@media (max-width: 860px) {
+  .metro-table { min-width: 0; }
+  .metro-table .col-metro-num { display: none; }
+  .metro-table td { padding: 10px 12px; }
+  .metro-table td.col-qty { width: 112px; }
+  .metro-table td .qty-input { width: 78px; }
+}
+
+@media (max-width: 720px) {
+  .photo-review-head { display: none; }
+  .photo-review-row { grid-template-columns: minmax(0, 1fr) 118px; }
+  .photo-target-select { grid-column: 1 / -1; }
+  .photo-review-qty .qty-input { width: 78px; }
+  .photo-review-top { flex-direction: column; gap: 4px; }
+  .photo-actions .btn { flex: 1 1 auto; }
+}

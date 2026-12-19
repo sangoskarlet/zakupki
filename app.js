@@ -32,6 +32,10 @@ const state = {
   zakaznikCompany: null,
   zakaznikSearch: '',
   zakaznikOnlyFilled: false,
+  metroSearch: '',
+  metroOnlyFilled: false,
+  photo: null,
+  aiModal: null,
   modal: null,
   priceReq: 0,
   modalReq: 0,
@@ -351,9 +355,11 @@ function renderSidebar() {
   const items = [
     { id: 'purchase', label: 'Закупка', icon: 'cart' },
     { id: 'prices', label: 'Прайсы', icon: 'list' },
+    { id: 'metro', label: 'Метро', icon: 'image' },
     { id: 'alcohol', label: 'Алкоголь', icon: 'wine' },
   ];
   const isAlcohol = state.view === 'alcohol';
+  const isMetro = state.view === 'metro';
   const folder = (isAlcohol ? state.data?.alcoholFolder : state.data?.priceFolder) || '';
   const visiblePath = folder.replace(/^.*?zakupki[\\/]?/i, 'zakupki\\');
   $('#sidebar').innerHTML = `
@@ -380,11 +386,16 @@ function renderSidebar() {
       ${icon('key')}
       <span>Сменить пароль</span>
     </button>
+    <button class="nav-item password-item" data-action="ai-settings" aria-label="Распознавание фото" title="Ключ Gemini API для распознавания фото">
+      ${icon('image')}
+      <span>Распознавание фото</span>
+    </button>
+    ${isMetro ? '' : `
     <div class="sidebar-foot">
       <p class="eyebrow">${isAlcohol ? 'Папка остатков' : 'Папка прайсов'}</p>
       <button class="folder-path" data-action="copy-path" title="${esc(folder)}">${esc(visiblePath)}</button>
       <div class="small">${isAlcohol ? 'Выбранная папка на этом ПК. Остатки — по кнопке «Проверить папку».' : 'Выбранная папка на этом ПК. Прайсы — по кнопке «Проверить папку».'}</div>
-    </div>`;
+    </div>`}`;
 }
 
 /* ---------- Закупка ---------- */
@@ -559,6 +570,7 @@ function renderPurchase() {
     <div class="section-head">
       <div><p class="eyebrow">Текущая заявка</p><h2 class="section-title">Позиции кухни</h2></div>
       <div class="section-actions">
+        <button class="btn btn-primary" data-action="photo-fill" data-kind="vegetables">${icon('image')} Заполнить по фото</button>
         <button class="btn btn-secondary" data-action="autolink">${icon('refresh')} Автосвязать</button>
         <button class="btn btn-secondary" data-action="suggest">${icon('sliders')} Подобрать распределение</button>
       </div>
@@ -613,6 +625,108 @@ function applyPurchaseFilters() {
   }
   const noMatches = $('#table-no-matches');
   if (noMatches) noMatches.hidden = visible !== 0;
+}
+
+/* ---------- Заказ МЕТРО ---------- */
+
+function applyMetroFilters() {
+  if (state.view !== 'metro') return;
+  const query = state.metroSearch.trim().toLowerCase().replace(/ё/g, 'е');
+  let visible = 0;
+  for (const row of document.querySelectorAll('#metro-table tbody tr[data-metro-row]')) {
+    const hasQty = Number(row.dataset.qty) > 0;
+    let show = !state.metroOnlyFilled || hasQty;
+    if (show && query) show = (row.dataset.search || '').includes(query);
+    row.classList.toggle('is-hidden', !show);
+    if (show) visible += 1;
+  }
+  const noMatches = $('#metro-no-matches');
+  if (noMatches) noMatches.hidden = visible !== 0;
+}
+
+function renderMetro() {
+  const metro = state.data.metro || { items: [], draft: {}, filled: 0, updatedAt: null };
+  const items = metro.items || [];
+  const draft = metro.draft || {};
+  let filledCount = 0;
+  for (const item of items) if (Number(draft[item.id]) > 0) filledCount += 1;
+  const rows = items
+    .map((item, index) => {
+      const qty = Number(draft[item.id]) || 0;
+      const search = item.name.toLowerCase().replace(/ё/g, 'е');
+      return `
+        <tr data-metro-row="${esc(item.id)}" data-qty="${qty}" data-search="${esc(search)}" class="${qty > 0 ? 'has-qty' : ''}">
+          <td class="col-metro-num">${index + 1}</td>
+          <td>
+            <div class="product-name">${esc(item.name)}</div>
+            <div class="product-sub"><span>${item.column === 'left' ? 'левая колонка' : 'правая колонка'} бланка</span></div>
+          </td>
+          <td class="col-qty"><input class="qty-input" data-metro-qty type="number" min="0" step="any" inputmode="decimal" value="${qty > 0 ? qty : ''}" placeholder="0" aria-label="Количество: ${esc(item.name)}"></td>
+        </tr>`;
+    })
+    .join('');
+  return `
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Отдельный заказ · бланк «МЕТРО»</p>
+        <h1>Заказ МЕТРО</h1>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-primary" data-action="photo-fill" data-kind="metro">${icon('image')} Заполнить по фото</button>
+      </div>
+    </header>
+    <div class="notice info metro-note">${icon('check')}<div><strong>Это отдельный список.</strong> Он хранится в облаке отдельно от «Позиций кухни» и не влияет на расчёт закупки овощей. Количества из фото можно проверить и поправить в таблице.</div></div>
+    <div class="section-head">
+      <div><p class="eyebrow">Список из бумажного бланка</p><h2 class="section-title">Товары МЕТРО</h2></div>
+      <div class="section-actions">
+        <button class="btn btn-secondary" data-action="metro-clear" ${filledCount ? '' : 'disabled'}>${icon('trash')} Очистить количества</button>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="filters" role="group" aria-label="Фильтр заказа МЕТРО">
+        <button class="filter-btn ${state.metroOnlyFilled ? 'active' : ''}" data-action="metro-only-filled">Только с количеством <span class="count">${filledCount}</span></button>
+      </div>
+      <div class="toolbar-spacer"></div>
+      <div class="search-wrap">
+        ${icon('search')}
+        <input class="search-input" id="metro-search" type="search" placeholder="Найти товар в бланке МЕТРО" value="${esc(state.metroSearch)}" autocomplete="off">
+      </div>
+    </div>
+    <div class="table-card metro-card">
+      <table class="request-table metro-table" id="metro-table">
+        <thead><tr><th class="col-metro-num">№</th><th>Товар</th><th class="col-qty">Кол-во</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="table-empty" id="metro-no-matches" hidden><strong>Ничего не найдено</strong>Измените поисковый запрос или снимите фильтр «Только с количеством».</div>
+      <div class="summary-row">
+        <div class="summary-total"><span>Заполнено в заказе МЕТРО</span><strong>${filledCount} из ${items.length}</strong></div>
+        <div class="summary-issues"><span class="muted small">${metro.updatedAt ? `Изменён ${formatDateTime(metro.updatedAt)}` : 'Количества ещё не введены'}</span></div>
+      </div>
+    </div>`;
+}
+
+async function updateMetroItem(id, qty) {
+  try {
+    state.data = await api(`/api/metro/items/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: { qty },
+    });
+    render();
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
+  }
+}
+
+async function clearMetroOrder() {
+  if (!window.confirm('Очистить все количества заказа МЕТРО?')) return;
+  try {
+    state.data = await api('/api/metro/clear', { method: 'POST' });
+    render();
+    toast('Количества заказа МЕТРО очищены.');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
 }
 
 /* ---------- Прайсы ---------- */
@@ -1497,7 +1611,8 @@ function render() {
   if (state.data.cloud) refreshCloudFolderLabels();
   renderSidebar();
   const view = $('#view');
-  document.title = `${state.view === 'purchase' ? 'Закупка' : state.view === 'prices' ? 'Прайсы' : 'Алкоголь'} — Закупки`;
+  const titles = { purchase: 'Закупка', prices: 'Прайсы', alcohol: 'Алкоголь', metro: 'Метро' };
+  document.title = `${titles[state.view] || 'Закупки'} — Закупки`;
   if (state.view === 'purchase') {
     view.innerHTML = renderPurchase();
     applyPurchaseFilters();
@@ -1509,9 +1624,12 @@ function render() {
     view.innerHTML = renderPrices();
     renderPriceResults(null);
     if (state.priceQuery.trim()) loadPriceSearch();
-  } else {
+  } else if (state.view === 'alcohol') {
     view.innerHTML = renderAlcohol();
     if (state.alcoholMode === 'zakaznik') applyZakaznikFilters();
+  } else {
+    view.innerHTML = renderMetro();
+    applyMetroFilters();
   }
 }
 
@@ -2020,6 +2138,499 @@ async function removePhoto(photoId) {
   }
 }
 
+/* ---------- Заполнение по фото (Gemini) ---------- */
+
+function aiInfo() {
+  return state.data?.ai || { configured: false, model: 'gemini-flash-latest' };
+}
+
+function photoKindLabel(kind) {
+  return kind === 'metro' ? 'МЕТРО' : 'ОВОЩИ';
+}
+
+function openPhotoDialog(kind) {
+  state.photo = {
+    kind: kind === 'metro' ? 'metro' : 'vegetables',
+    stage: 'choose',
+    error: '',
+    fileName: '',
+    dataUrl: '',
+    base64: '',
+    mimeType: 'image/jpeg',
+    width: 0,
+    height: 0,
+    entries: [],
+    notes: [],
+    model: '',
+    replace: true,
+  };
+  renderPhotoDialog();
+}
+
+function closePhotoDialog() {
+  state.photo = null;
+  const root = $('#photo-root');
+  if (root) root.innerHTML = '';
+}
+
+function photoDefaultTarget(entry, kind) {
+  if (entry.confident && entry.productId) return entry.productId;
+  return kind === 'metro' ? '__skip__' : '__new__';
+}
+
+function photoTargetOptions(entry) {
+  const p = state.photo;
+  const candidates = [];
+  const seen = new Set();
+  if (entry.productId) {
+    candidates.push({
+      productId: entry.productId,
+      name: entry.matchedName || entry.productId,
+      score: entry.matchScore || 0,
+    });
+    seen.add(entry.productId);
+  }
+  for (const candidate of entry.candidates || []) {
+    if (!candidate || seen.has(candidate.productId)) continue;
+    seen.add(candidate.productId);
+    candidates.push(candidate);
+  }
+  let html = '';
+  for (const candidate of candidates.slice(0, 4)) {
+    const percent = Math.round(Number(candidate.score || 0) * 100);
+    const suffix = percent < 100 ? ` · ${percent}%` : '';
+    html += `<option value="${esc(candidate.productId)}" ${entry.target === candidate.productId ? 'selected' : ''}>Обновить: ${esc(candidate.name)}${suffix}</option>`;
+  }
+  if (p && p.kind === 'vegetables') {
+    html += `<option value="__new__" ${entry.target === '__new__' ? 'selected' : ''}>＋ Новая позиция: ${esc(entry.name)}</option>`;
+  }
+  html += `<option value="__skip__" ${entry.target === '__skip__' ? 'selected' : ''}>Пропустить</option>`;
+  return html;
+}
+
+function photoReviewRow(entry) {
+  const skipped = entry.target === '__skip__';
+  let confidenceChip = '';
+  if (entry.confidence === 'LOW') {
+    confidenceChip = '<span class="chip bad">неуверенно</span>';
+  } else if (entry.confidence === 'MEDIUM') {
+    confidenceChip = '<span class="chip warn">сверьте</span>';
+  }
+  const raw = entry.raw ? `Рукописно: «${esc(entry.raw)}»` : '';
+  const meta = [raw, confidenceChip].filter(Boolean).join(' · ');
+  return `
+    <div class="photo-review-row ${skipped ? 'is-skipped' : ''}" data-photo-entry="${esc(entry.id)}">
+      <div class="photo-review-product">
+        <div class="product-name">${esc(entry.name)}</div>
+        ${meta ? `<div class="photo-entry-meta">${meta}</div>` : ''}
+      </div>
+      <div class="photo-review-qty">
+        <input class="qty-input" data-photo-qty type="number" min="0" step="any" inputmode="decimal" value="${esc(String(entry.qty))}" aria-label="Количество: ${esc(entry.name)}">
+        <span class="photo-unit">${esc(entry.unit || '')}</span>
+      </div>
+      <select class="photo-target-select" data-photo-target aria-label="Куда занести: ${esc(entry.name)}">
+        ${photoTargetOptions(entry)}
+      </select>
+    </div>`;
+}
+
+function renderPhotoDialog() {
+  const root = $('#photo-root');
+  if (!root) return;
+  const p = state.photo;
+  if (!p) {
+    root.innerHTML = '';
+    return;
+  }
+  const kindLabel = photoKindLabel(p.kind);
+  let body = '';
+  if (p.stage === 'choose') {
+    const ai = aiInfo();
+    body = `
+      <p class="modal-note">Сфотографируйте заполненный бланк «${kindLabel}» целиком при хорошем свете. Gemini прочитает строки, где в колонке «ЗАКАЗ» вписано количество. Результат появится здесь для проверки — без вашего подтверждения заявка не изменится.</p>
+      <div class="photo-setup ${ai.configured ? 'ready' : 'need'}">
+        <div>${icon(ai.configured ? 'check' : 'alert')}<strong>${ai.configured ? `Распознавание готово · ${esc(ai.model)}` : 'Ключ Gemini API не настроен'}</strong></div>
+        <button type="button" class="btn-link" data-action="ai-settings">${ai.configured ? 'Изменить настройки' : 'Настроить'}</button>
+      </div>
+      <div class="photo-choose">
+        <button type="button" class="btn btn-primary" data-action="photo-pick-file">${icon('image')} Выбрать фото бланка</button>
+        <p class="password-hint">JPG, PNG или WebP. Фото уменьшается в браузере и отправляется в Google Gemini только для распознавания; в облачной заявке оно не сохраняется.</p>
+      </div>
+      <div class="photo-tips">
+        <div><strong>Что важно на фото</strong></div>
+        <ul>
+          <li>бланк целиком, все четыре угла в кадре;</li>
+          <li>подписи читаются, нет сильных бликов и размытия;</li>
+          <li>прочерки, галочки и пустые клетки игнорируются — учитываются только написанные количества.</li>
+        </ul>
+      </div>`;
+  } else if (p.stage === 'preparing') {
+    body = `
+      <div class="photo-progress" role="status"><span class="photo-spinner" aria-hidden="true"></span><div><strong>Готовлю фото…</strong><div class="muted small">Уменьшаю изображение перед отправкой.</div></div></div>`;
+  } else if (p.stage === 'recognizing') {
+    body = `
+      <div class="photo-progress" role="status"><span class="photo-spinner" aria-hidden="true"></span><div><strong>Gemini читает рукописный бланк…</strong><div class="muted small">Обычно это занимает 10–40 секунд. Не закрывайте окно.</div></div></div>
+      ${p.dataUrl ? `<img class="photo-preview" src="${p.dataUrl}" alt="Фото бланка">` : ''}`;
+  } else if (p.stage === 'review') {
+    const entries = p.entries || [];
+    const notes = p.notes || [];
+    if (!entries.length) {
+      body = `
+        <div class="photo-empty">
+          <strong>На фото не найдено заполненных количеств.</strong>
+          <p class="modal-note">Проверьте, что снимок чёткий и бланк виден целиком. Можно выбрать другое фото или заполнить заявку вручную.</p>
+          ${notes.length ? `<ul class="photo-notes-list">${notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul>` : ''}
+          <div class="photo-actions">
+            <button type="button" class="btn btn-secondary" data-action="photo-close">Закрыть</button>
+            <button type="button" class="btn btn-primary" data-action="photo-pick-file">${icon('image')} Выбрать другое фото</button>
+          </div>
+        </div>`;
+    } else {
+      const replaceLabel =
+        p.kind === 'metro'
+          ? 'Заменить все количества заказа МЕТРО (очистить прежние)'
+          : 'Заменить все количества в «Позициях кухни» (очистить прежние)';
+      body = `
+        ${p.error ? `<div class="modal-message">${esc(p.error)}</div>` : ''}
+        <details class="photo-original">
+          <summary>Показать фото бланка крупно</summary>
+          <img class="photo-preview" src="${p.dataUrl}" alt="Исходное фото бланка">
+        </details>
+        <div class="photo-review-top">
+          <div>
+            <strong>${entries.length} ${entries.length === 1 ? 'позиция' : entries.length < 5 ? 'позиции' : 'позиций'} с количеством</strong>
+            <div class="muted small">${esc(p.fileName || '')}${p.model ? ` · модель ${esc(p.model)}` : ''}</div>
+          </div>
+          <button type="button" class="btn-link" data-action="photo-pick-file">Выбрать другое фото</button>
+        </div>
+        ${notes.length ? `<div class="photo-notes">${icon('alert')}<div><strong>Проверьте:</strong><ul>${notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul></div></div>` : ''}
+        <div class="photo-review-hint">${icon('alert')}<div>Сверьте количества с фото: ИИ может ошибиться в рукописных цифрах. Строки со значением «Пропустить» не изменятся.${p.kind === 'vegetables' ? ' Если товар не найден в «Позициях кухни», можно выбрать «Новая позиция».' : ' Если товар не найден в списке бланка «МЕТРО», выберите «Пропустить».'}</div></div>
+        <div class="photo-review-head"><span>Товар в бланке</span><span>Кол-во</span><span>Куда занести</span></div>
+        <div class="photo-review-list">${entries.map(photoReviewRow).join('')}</div>
+        <div class="photo-options">
+          <label class="photo-replace"><input type="checkbox" id="photo-replace" data-photo-replace ${p.replace ? 'checked' : ''}> ${replaceLabel}</label>
+          <p class="password-hint">Если снять галочку, распознанные количества применятся к выбранным строкам, а остальные строки останутся как есть.${p.kind === 'vegetables' ? ' Новые позиции появятся в «Позициях кухни» без цен — их можно связать с прайсами.' : ''}</p>
+        </div>
+        <div class="photo-actions">
+          <button type="button" class="btn btn-secondary" data-action="photo-close">Отмена</button>
+          <button type="button" class="btn btn-primary" data-action="photo-apply">Применить к ${p.kind === 'metro' ? 'заказу МЕТРО' : 'заявке'}</button>
+        </div>`;
+    }
+  } else if (p.stage === 'applying') {
+    body = `
+      <div class="photo-progress" role="status"><span class="photo-spinner" aria-hidden="true"></span><div><strong>Сохраняю в облаке…</strong><div class="muted small">Количества записываются в заявку.</div></div></div>`;
+  } else {
+    const ai = aiInfo();
+    body = `
+      <div class="modal-message">${esc(p.error || 'Не удалось распознать фото.')}</div>
+      ${p.dataUrl ? `<img class="photo-preview" src="${p.dataUrl}" alt="Фото бланка">` : ''}
+      <div class="photo-actions">
+        <button type="button" class="btn btn-secondary" data-action="photo-close">Закрыть</button>
+        ${p.dataUrl && p.base64 && ai.configured ? `<button type="button" class="btn btn-primary" data-action="photo-retry">Повторить распознавание</button>` : ''}
+        <button type="button" class="btn btn-primary" data-action="photo-pick-file">${icon('image')} Выбрать другое фото</button>
+      </div>`;
+  }
+  root.innerHTML = `
+    <div class="modal-backdrop" data-action="photo-backdrop">
+      <div class="modal photo-modal" role="dialog" aria-modal="true" aria-labelledby="photo-modal-title">
+        <div class="modal-head">
+          <div><p class="eyebrow">Распознавание рукописного бланка</p><h2 id="photo-modal-title">Заполнить по фото · ${kindLabel}</h2></div>
+          <button type="button" class="modal-close" data-action="photo-close" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">${body}</div>
+      </div>
+    </div>`;
+}
+
+function photoPickFile() {
+  if (!state.photo) return;
+  if (!aiInfo().configured) {
+    toast('Сначала укажите ключ Gemini API в настройках распознавания.', 'error');
+    openAiSettings();
+    return;
+  }
+  const input = $('#photo-fill-input');
+  if (input) {
+    input.value = '';
+    input.click();
+  }
+}
+
+function readPhotoForRecognition(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !String(file.type || '').startsWith('image/')) {
+      reject(new Error('Выберите файл изображения: JPG, PNG или WebP.'));
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      try {
+        const sourceWidth = image.naturalWidth || image.width;
+        const sourceHeight = image.naturalHeight || image.height;
+        const maxSide = 1800;
+        const scale = Math.min(1, maxSide / Math.max(sourceWidth, sourceHeight));
+        const width = Math.max(1, Math.round(sourceWidth * scale));
+        const height = Math.max(1, Math.round(sourceHeight * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Браузер не смог подготовить фото');
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, width, height);
+        context.drawImage(image, 0, 0, width, height);
+        let quality = 0.86;
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length > 5_000_000) {
+          quality = 0.72;
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+        }
+        if (dataUrl.length > 7_000_000) {
+          throw new Error('Фото слишком большое. Выберите снимок поменьше.');
+        }
+        resolve({
+          dataUrl,
+          base64: dataUrl.slice(dataUrl.indexOf(',') + 1),
+          mimeType: 'image/jpeg',
+          fileName: file.name || 'photo.jpg',
+          width,
+          height,
+        });
+      } catch (error) {
+        reject(error);
+      }
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Не удалось открыть фото. Попробуйте JPG или PNG.'));
+    };
+    image.src = url;
+  });
+}
+
+async function handlePhotoFile(file) {
+  const p = state.photo;
+  if (!p || !file) return;
+  p.stage = 'preparing';
+  p.error = '';
+  p.entries = [];
+  p.notes = [];
+  p.dataUrl = '';
+  p.base64 = '';
+  renderPhotoDialog();
+  let prepared;
+  try {
+    prepared = await readPhotoForRecognition(file);
+  } catch (error) {
+    if (state.photo !== p) return;
+    p.stage = 'error';
+    p.error = error.message;
+    renderPhotoDialog();
+    return;
+  }
+  if (state.photo !== p) return;
+  p.dataUrl = prepared.dataUrl;
+  p.base64 = prepared.base64;
+  p.mimeType = prepared.mimeType;
+  p.fileName = prepared.fileName;
+  p.width = prepared.width;
+  p.height = prepared.height;
+  if (!aiInfo().configured) {
+    p.stage = 'error';
+    p.error = 'Ключ Gemini API не настроен. Нажмите «Распознавание фото» в левом меню, укажите ключ, затем нажмите «Повторить распознавание».';
+    renderPhotoDialog();
+    return;
+  }
+  await recognizePreparedPhoto();
+}
+
+async function recognizePreparedPhoto() {
+  const p = state.photo;
+  if (!p || !p.base64) return;
+  p.stage = 'recognizing';
+  p.error = '';
+  renderPhotoDialog();
+  try {
+    const response = await api('/api/photo/recognize', {
+      method: 'POST',
+      body: {
+        kind: p.kind,
+        imageBase64: p.base64,
+        mimeType: p.mimeType,
+        fileName: p.fileName,
+      },
+    });
+    if (state.photo !== p) return;
+    const result = response.result || {};
+    p.entries = (result.entries || []).map((entry) => ({
+      ...entry,
+      target: photoDefaultTarget(entry, p.kind),
+    }));
+    p.notes = result.notes || [];
+    p.model = result.model || '';
+    p.base64 = '';
+    p.stage = 'review';
+    renderPhotoDialog();
+  } catch (error) {
+    if (state.photo !== p) return;
+    p.stage = 'error';
+    p.error = error.message || 'Не удалось распознать фото';
+    renderPhotoDialog();
+  }
+}
+
+async function applyPhotoReview() {
+  const p = state.photo;
+  if (!p || p.stage !== 'review') return;
+  const rows = [...document.querySelectorAll('#photo-root [data-photo-entry]')];
+  const entries = [];
+  for (const row of rows) {
+    const entry = p.entries.find((candidate) => candidate.id === row.dataset.photoEntry);
+    if (!entry) continue;
+    const target = row.querySelector('[data-photo-target]').value;
+    if (target === '__skip__') {
+      entries.push({ target: 'skip' });
+      continue;
+    }
+    const qtyText = row.querySelector('[data-photo-qty]').value.trim().replace(',', '.');
+    const qty = Number(qtyText);
+    if (!qtyText || !Number.isFinite(qty) || qty <= 0 || qty > 100000) {
+      toast(`Проверьте количество в строке «${entry.name}»: нужно число больше нуля.`, 'error');
+      row.querySelector('[data-photo-qty]')?.focus();
+      return;
+    }
+    if (target === '__new__') {
+      entries.push({ target: 'new', name: entry.name, unit: entry.unit, raw: entry.raw, qty });
+    } else {
+      entries.push({ target: 'product', productId: target, qty });
+    }
+  }
+  p.replace = Boolean($('#photo-replace')?.checked);
+  p.stage = 'applying';
+  p.error = '';
+  renderPhotoDialog();
+  try {
+    const response = await api('/api/photo/apply', {
+      method: 'POST',
+      body: { kind: p.kind, replace: p.replace, entries },
+    });
+    if (state.photo !== p) return;
+    state.data = response.state;
+    const result = response.result || {};
+    closePhotoDialog();
+    render();
+    const parts = [`Заполнено по фото: ${result.applied || 0} поз.`];
+    if (result.created) parts.push(`новых позиций: ${result.created}`);
+    if (result.skipped) parts.push(`пропущено: ${result.skipped}`);
+    toast(`${parts.join(', ')}.`);
+    if (Array.isArray(result.warnings) && result.warnings.length) {
+      toast(`${parts.join(', ')}. ${result.warnings.join(' ')}`, 'error');
+    }
+  } catch (error) {
+    if (state.photo !== p) return;
+    p.stage = 'review';
+    p.error = error.message || 'Не удалось применить распознанные количества';
+    renderPhotoDialog();
+  }
+}
+
+/* ---------- Настройки распознавания Gemini ---------- */
+
+function openAiSettings() {
+  const ai = aiInfo();
+  state.aiModal = { open: true };
+  const root = $('#ai-root');
+  if (!root) return;
+  root.innerHTML = `
+    <div class="modal-backdrop ai-backdrop" data-action="ai-backdrop">
+      <div class="modal password-modal" role="dialog" aria-modal="true" aria-labelledby="ai-dialog-title">
+        <div class="modal-head">
+          <div><p class="eyebrow">Настройки распознавания</p><h2 id="ai-dialog-title">Распознавание фото</h2></div>
+          <button type="button" class="modal-close" data-action="ai-close" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-note">Рукописные количества с фото читает Google Gemini API. Ключ хранится только в свойствах Apps Script на сервере и не попадает в репозиторий, в браузер других сотрудников или в заявку.</p>
+          <form id="ai-form" novalidate>
+            <label class="password-field">Ключ Gemini API
+              <input id="ai-key" type="password" autocomplete="off" placeholder="${ai.configured ? 'Ключ сохранён — введите новый, чтобы заменить' : 'AIza…'}" ${ai.configured ? '' : 'required'}>
+            </label>
+            <p class="password-hint">Получить ключ: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio → Get API key</a>. У Gemini API есть бесплатный лимит.</p>
+            <label class="password-field">Модель
+              <input id="ai-model" type="text" value="${esc(ai.model || 'gemini-flash-latest')}" spellcheck="false" autocomplete="off">
+            </label>
+            <p class="password-hint">Обычно менять не нужно. Если Google переименует модель, укажите актуальную.</p>
+            <div id="ai-error" class="password-error" hidden></div>
+            <div class="password-actions">
+              ${ai.configured ? '<button type="button" class="btn-link ai-forget" data-action="ai-forget">Убрать сохранённый ключ</button>' : ''}
+              <span class="toolbar-spacer"></span>
+              <button type="button" class="btn btn-secondary" data-action="ai-close">Отмена</button>
+              <button type="submit" class="btn btn-primary" id="ai-save">Проверить и сохранить</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>`;
+  const form = $('#ai-form');
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saveAiSettings();
+  });
+  $('#ai-key')?.focus();
+}
+
+function closeAiSettings() {
+  state.aiModal = null;
+  const root = $('#ai-root');
+  if (root) root.innerHTML = '';
+}
+
+async function saveAiSettings() {
+  const errorElement = $('#ai-error');
+  const saveButton = $('#ai-save');
+  const showError = (message) => {
+    if (!errorElement) return;
+    errorElement.textContent = message;
+    errorElement.hidden = false;
+  };
+  if (!errorElement || !saveButton) return;
+  errorElement.hidden = true;
+  const ai = aiInfo();
+  const apiKey = $('#ai-key').value.trim();
+  const model = $('#ai-model').value.trim();
+  if (!apiKey && !ai.configured) return showError('Введите ключ Gemini API.');
+  if (!model) return showError('Укажите модель.');
+  const body = { model };
+  if (apiKey) body.apiKey = apiKey;
+  saveButton.disabled = true;
+  saveButton.textContent = 'Проверяю ключ…';
+  try {
+    const response = await api('/api/ai/settings', { method: 'POST', body });
+    state.data.ai = response.ai;
+    closeAiSettings();
+    toast(apiKey ? 'Ключ Gemini API проверен и сохранён.' : 'Настройки распознавания сохранены.');
+    if (state.photo) renderPhotoDialog();
+  } catch (error) {
+    showError(error.message || 'Не удалось сохранить настройки');
+    saveButton.disabled = false;
+    saveButton.textContent = 'Проверить и сохранить';
+  }
+}
+
+async function forgetAiKey() {
+  if (!window.confirm('Удалить сохранённый ключ Gemini API? Распознавание фото перестанет работать.')) return;
+  try {
+    const response = await api('/api/ai/settings', { method: 'POST', body: { apiKey: '' } });
+    state.data.ai = response.ai;
+    closeAiSettings();
+    toast('Ключ Gemini API удалён.');
+    if (state.photo) renderPhotoDialog();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
 async function copyPriceFolder() {
   const isAlcohol = state.view === 'alcohol';
   const folder = isAlcohol ? state.data.alcoholFolder : state.data.priceFolder;
@@ -2100,6 +2711,51 @@ document.addEventListener('click', async (event) => {
   if (action === 'order-text-download') {
     return downloadSupplierOrderText(actionButton.dataset.supplierId);
   }
+  if (action === 'photo-fill') {
+    openPhotoDialog(actionButton.dataset.kind === 'metro' ? 'metro' : 'vegetables');
+    return undefined;
+  }
+  if (action === 'photo-close' || action === 'photo-cancel') {
+    closePhotoDialog();
+    return undefined;
+  }
+  if (action === 'photo-backdrop') {
+    if (event.target === actionButton) closePhotoDialog();
+    return undefined;
+  }
+  if (action === 'photo-pick-file') {
+    photoPickFile();
+    return undefined;
+  }
+  if (action === 'photo-retry') {
+    return recognizePreparedPhoto();
+  }
+  if (action === 'photo-apply') {
+    return applyPhotoReview();
+  }
+  if (action === 'ai-settings') {
+    openAiSettings();
+    return undefined;
+  }
+  if (action === 'ai-close') {
+    closeAiSettings();
+    return undefined;
+  }
+  if (action === 'ai-backdrop') {
+    if (event.target === actionButton) closeAiSettings();
+    return undefined;
+  }
+  if (action === 'ai-forget') {
+    return forgetAiKey();
+  }
+  if (action === 'metro-clear') {
+    return clearMetroOrder();
+  }
+  if (action === 'metro-only-filled') {
+    state.metroOnlyFilled = !state.metroOnlyFilled;
+    render();
+    return undefined;
+  }
   if (action === 'photo') return $('#photo-input').click();
   if (action === 'pick-folder') return chooseFolder(actionButton.dataset.kind);
   if (action === 'scan') return scanFolder();
@@ -2161,6 +2817,31 @@ document.addEventListener('click', async (event) => {
 });
 
 document.addEventListener('change', (event) => {
+  if (event.target.matches('[data-photo-target]')) {
+    const row = event.target.closest('[data-photo-entry]');
+    if (row && state.photo) {
+      const entry = state.photo.entries.find((candidate) => candidate.id === row.dataset.photoEntry);
+      if (entry) entry.target = event.target.value;
+      row.classList.toggle('is-skipped', event.target.value === '__skip__');
+    }
+    return;
+  }
+  if (event.target.matches('[data-photo-replace]')) {
+    if (state.photo) state.photo.replace = event.target.checked;
+    return;
+  }
+  if (event.target.matches('[data-metro-qty]')) {
+    const row = event.target.closest('[data-metro-row]');
+    if (!row) return;
+    const normalized = event.target.value.trim().replace(',', '.');
+    const qty = normalized === '' ? 0 : Number(normalized);
+    if (!Number.isFinite(qty) || qty < 0) {
+      toast('Количество должно быть неотрицательным числом', 'error');
+      render();
+      return;
+    }
+    return updateMetroItem(row.dataset.metroRow, qty);
+  }
   if (event.target.matches('[data-qty-input]')) {
     const row = event.target.closest('[data-product-id]');
     if (!row) return;
@@ -2221,6 +2902,11 @@ document.addEventListener('input', (event) => {
     applyPurchaseFilters();
     return;
   }
+  if (event.target.id === 'metro-search') {
+    state.metroSearch = event.target.value;
+    applyMetroFilters();
+    return;
+  }
   if (event.target.id === 'price-search') {
     state.priceQuery = event.target.value;
     clearTimeout(state.offerDebounce);
@@ -2251,6 +2937,14 @@ document.addEventListener('input', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.aiModal) {
+    closeAiSettings();
+    return;
+  }
+  if (event.key === 'Escape' && state.photo) {
+    closePhotoDialog();
+    return;
+  }
   if (event.key === 'Escape' && state.modal) closeModal();
   if (
     event.key === 'Enter' &&
@@ -2269,11 +2963,17 @@ $('#photo-input').addEventListener('change', async (event) => {
   await uploadPhotos(files);
 });
 
+$('#photo-fill-input').addEventListener('change', async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = '';
+  if (file) await handlePhotoFile(file);
+});
+
 const TOUR_STEPS = [
   {
     view: 'purchase',
     title: 'Разделы приложения',
-    text: 'Слева — «Закупка», «Прайсы» и «Алкоголь». Кнопка <strong>«Помощь»</strong> в любой момент снова запустит этот короткий тур.',
+    text: 'Слева — «Закупка», «Прайсы», «Метро» и «Алкоголь». Кнопка <strong>«Помощь»</strong> в любой момент снова запустит этот короткий тур.',
     target: () => document.querySelector('.nav'),
   },
   {

@@ -8,11 +8,21 @@ import {
   ensureFolderPermission,
   listFolderFiles,
 } from './folder-store.js';
+import {
+  GEMINI_DEFAULT_MODEL,
+  PHOTO_RESPONSE_SCHEMA,
+  buildPhotoPrompt,
+  extractGeminiText,
+  geminiErrorMessage,
+  parseGeminiAnswer,
+} from './photo-gemini.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
 const CLOUD_CONFIG = window.ZAKUPKI_CONFIG || { apiUrl: '' };
 const TOKEN_KEY = 'zakupki_cloud_token_v1';
+const AI_KEY_STORAGE = 'zakupki_gemini_api_key_v1';
+const AI_MODEL_STORAGE = 'zakupki_gemini_model_v1';
 let cloudToken = localStorage.getItem(TOKEN_KEY) || '';
 const folderHandles = { prices: null, alcohol: null };
 
@@ -2144,7 +2154,21 @@ async function removePhoto(photoId) {
 /* ---------- Заполнение по фото (Gemini) ---------- */
 
 function aiInfo() {
-  return state.data?.ai || { configured: false, model: 'gemini-flash-latest' };
+  let apiKey = '';
+  let model = '';
+  try {
+    apiKey = localStorage.getItem(AI_KEY_STORAGE) || '';
+    model = localStorage.getItem(AI_MODEL_STORAGE) || '';
+  } catch {
+    apiKey = '';
+    model = '';
+  }
+  const server = state.data?.ai || {};
+  return {
+    configured: Boolean(apiKey),
+    model: model || server.model || GEMINI_DEFAULT_MODEL,
+    apiKey,
+  };
 }
 
 function photoKindLabel(kind) {
@@ -2449,6 +2473,58 @@ async function handlePhotoFile(file) {
   await recognizePreparedPhoto();
 }
 
+async function requestGeminiPhotoRecognition(p) {
+  const ai = aiInfo();
+  if (!ai.configured || !ai.apiKey) {
+    throw new Error('Ключ Gemini API не настроен. Откройте «Распознавание фото» в левом меню и укажите ключ.');
+  }
+  const metroNames = (state.data?.metro?.items || []).map((item) => item.name);
+  const vegetableHints = state.data?.photoHints || (state.data?.catalog || []).map((product) => product.name);
+  const prompt = buildPhotoPrompt(p.kind, metroNames, vegetableHints);
+  const model = ai.model || GEMINI_DEFAULT_MODEL;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ai.apiKey },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [{ inline_data: { mime_type: p.mimeType, data: p.base64 } }, { text: prompt }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: PHOTO_RESPONSE_SCHEMA,
+        },
+      }),
+      cache: 'no-store',
+    });
+  } catch {
+    throw new Error('Нет связи с Gemini API. Проверьте интернет и попробуйте ещё раз.');
+  }
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const message = data && data.error ? String(data.error.message || '') : '';
+    throw new Error(geminiErrorMessage(response.status, message, model));
+  }
+  const text = extractGeminiText(data);
+  const parsed = parseGeminiAnswer(text);
+  const normalized = await api('/api/photo/parse', {
+    method: 'POST',
+    body: { kind: p.kind, parsed, fileName: p.fileName, model },
+  });
+  return normalized.result || {};
+}
+
 async function recognizePreparedPhoto() {
   const p = state.photo;
   if (!p || !p.base64) return;
@@ -2456,17 +2532,8 @@ async function recognizePreparedPhoto() {
   p.error = '';
   renderPhotoDialog();
   try {
-    const response = await api('/api/photo/recognize', {
-      method: 'POST',
-      body: {
-        kind: p.kind,
-        imageBase64: p.base64,
-        mimeType: p.mimeType,
-        fileName: p.fileName,
-      },
-    });
+    const result = await requestGeminiPhotoRecognition(p);
     if (state.photo !== p) return;
-    const result = response.result || {};
     p.entries = (result.entries || []).map((entry) => ({
       ...entry,
       target: photoDefaultTarget(entry, p.kind),
@@ -2554,14 +2621,14 @@ function openAiSettings() {
           <button type="button" class="modal-close" data-action="ai-close" aria-label="Закрыть">×</button>
         </div>
         <div class="modal-body">
-          <p class="modal-note">Рукописные количества с фото читает Google Gemini API. Ключ хранится только в свойствах Apps Script на сервере и не попадает в репозиторий, в браузер других сотрудников или в заявку.</p>
+          <p class="modal-note">Рукописные количества с фото читает Google Gemini API. Ключ хранится только в этом браузере (localStorage) и отправляется напрямую в Google при распознавании. В репозиторий и на сервер «Закупок» он не попадает; на другом устройстве ключ нужно указать отдельно.</p>
           <form id="ai-form" novalidate>
             <label class="password-field">Ключ Gemini API
-              <input id="ai-key" type="password" autocomplete="off" placeholder="${ai.configured ? 'Ключ сохранён — введите новый, чтобы заменить' : 'AIza…'}" ${ai.configured ? '' : 'required'}>
+              <input id="ai-key" type="password" autocomplete="off" placeholder="${ai.configured ? 'Ключ сохранён в этом браузере — введите новый, чтобы заменить' : 'AIza…'}" ${ai.configured ? '' : 'required'}>
             </label>
             <p class="password-hint">Получить ключ: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio → Get API key</a>. У Gemini API есть бесплатный лимит.</p>
             <label class="password-field">Модель
-              <input id="ai-model" type="text" value="${esc(ai.model || 'gemini-flash-latest')}" spellcheck="false" autocomplete="off">
+              <input id="ai-model" type="text" value="${esc(ai.model || GEMINI_DEFAULT_MODEL)}" spellcheck="false" autocomplete="off">
             </label>
             <p class="password-hint">Обычно менять не нужно. Если Google переименует модель, укажите актуальную.</p>
             <div id="ai-error" class="password-error" hidden></div>
@@ -2589,6 +2656,27 @@ function closeAiSettings() {
   if (root) root.innerHTML = '';
 }
 
+async function checkGeminiSettings(apiKey, model) {
+  let response;
+  try {
+    response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`,
+      { method: 'GET', headers: { 'x-goog-api-key': apiKey }, cache: 'no-store' },
+    );
+  } catch {
+    throw new Error('Нет связи с Gemini API. Проверьте интернет и попробуйте ещё раз.');
+  }
+  if (response.ok) return;
+  let message = '';
+  try {
+    const data = await response.json();
+    message = String(data?.error?.message || '');
+  } catch {
+    message = '';
+  }
+  throw new Error(geminiErrorMessage(response.status, message, model));
+}
+
 async function saveAiSettings() {
   const errorElement = $('#ai-error');
   const saveButton = $('#ai-save');
@@ -2604,15 +2692,15 @@ async function saveAiSettings() {
   const model = $('#ai-model').value.trim();
   if (!apiKey && !ai.configured) return showError('Введите ключ Gemini API.');
   if (!model) return showError('Укажите модель.');
-  const body = { model };
-  if (apiKey) body.apiKey = apiKey;
+  const keyToCheck = apiKey || ai.apiKey;
   saveButton.disabled = true;
   saveButton.textContent = 'Проверяю ключ…';
   try {
-    const response = await api('/api/ai/settings', { method: 'POST', body });
-    state.data.ai = response.ai;
+    await checkGeminiSettings(keyToCheck, model);
+    localStorage.setItem(AI_KEY_STORAGE, keyToCheck);
+    localStorage.setItem(AI_MODEL_STORAGE, model);
     closeAiSettings();
-    toast(apiKey ? 'Ключ Gemini API проверен и сохранён.' : 'Настройки распознавания сохранены.');
+    toast(apiKey ? 'Ключ Gemini API проверен и сохранён в этом браузере.' : 'Модель распознавания сохранена.');
     if (state.photo) renderPhotoDialog();
   } catch (error) {
     showError(error.message || 'Не удалось сохранить настройки');
@@ -2622,12 +2710,12 @@ async function saveAiSettings() {
 }
 
 async function forgetAiKey() {
-  if (!window.confirm('Удалить сохранённый ключ Gemini API? Распознавание фото перестанет работать.')) return;
+  if (!window.confirm('Удалить сохранённый ключ Gemini API с этого устройства? Распознавание фото перестанет работать.')) return;
   try {
-    const response = await api('/api/ai/settings', { method: 'POST', body: { apiKey: '' } });
-    state.data.ai = response.ai;
+    localStorage.removeItem(AI_KEY_STORAGE);
+    localStorage.removeItem(AI_MODEL_STORAGE);
     closeAiSettings();
-    toast('Ключ Gemini API удалён.');
+    toast('Ключ Gemini API удалён с этого устройства.');
     if (state.photo) renderPhotoDialog();
   } catch (error) {
     toast(error.message, 'error');

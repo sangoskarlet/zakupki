@@ -14,6 +14,8 @@ import {
   buildPhotoPrompt,
   extractGeminiText,
   geminiErrorMessage,
+  geminiModelCandidates,
+  isTransientGeminiStatus,
   parseGeminiAnswer,
 } from './photo-gemini.js';
 
@@ -2189,6 +2191,7 @@ function openPhotoDialog(kind) {
     entries: [],
     notes: [],
     model: '',
+    progress: '',
     replace: true,
   };
   renderPhotoDialog();
@@ -2296,7 +2299,7 @@ function renderPhotoDialog() {
       <div class="photo-progress" role="status"><span class="photo-spinner" aria-hidden="true"></span><div><strong>Готовлю фото…</strong><div class="muted small">Уменьшаю изображение перед отправкой.</div></div></div>`;
   } else if (p.stage === 'recognizing') {
     body = `
-      <div class="photo-progress" role="status"><span class="photo-spinner" aria-hidden="true"></span><div><strong>Gemini читает рукописный бланк…</strong><div class="muted small">Обычно это занимает 10–40 секунд. Не закрывайте окно.</div></div></div>
+      <div class="photo-progress" role="status"><span class="photo-spinner" aria-hidden="true"></span><div><strong id="photo-progress-text">${esc(p.progress || 'Gemini читает рукописный бланк…')}</strong><div class="muted small">Обычно это занимает 10–40 секунд. При перегрузке Gemini приложение само повторит запрос и попробует резервную модель.</div></div></div>
       ${p.dataUrl ? `<img class="photo-preview" src="${p.dataUrl}" alt="Фото бланка">` : ''}`;
   } else if (p.stage === 'review') {
     const entries = p.entries || [];
@@ -2442,6 +2445,7 @@ async function handlePhotoFile(file) {
   if (!p || !file) return;
   p.stage = 'preparing';
   p.error = '';
+  p.progress = '';
   p.entries = [];
   p.notes = [];
   p.dataUrl = '';
@@ -2481,14 +2485,8 @@ async function requestGeminiPhotoRecognition(p) {
   const metroNames = (state.data?.metro?.items || []).map((item) => item.name);
   const vegetableHints = state.data?.photoHints || (state.data?.catalog || []).map((product) => product.name);
   const prompt = buildPhotoPrompt(p.kind, metroNames, vegetableHints);
-  const model = ai.model || GEMINI_DEFAULT_MODEL;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  let response;
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ai.apiKey },
-      body: JSON.stringify({
+  const models = geminiModelCandidates(ai.model || GEMINI_DEFAULT_MODEL);
+  const requestBody = JSON.stringify({
         contents: [
           {
             role: 'user',
@@ -2500,29 +2498,70 @@ async function requestGeminiPhotoRecognition(p) {
           responseMimeType: 'application/json',
           responseSchema: PHOTO_RESPONSE_SCHEMA,
         },
-      }),
-      cache: 'no-store',
-    });
-  } catch {
-    throw new Error('Нет связи с Gemini API. Проверьте интернет и попробуйте ещё раз.');
-  }
-  let data = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
-  if (!response.ok) {
-    const message = data && data.error ? String(data.error.message || '') : '';
-    throw new Error(geminiErrorMessage(response.status, message, model));
-  }
-  const text = extractGeminiText(data);
-  const parsed = parseGeminiAnswer(text);
-  const normalized = await api('/api/photo/parse', {
-    method: 'POST',
-    body: { kind: p.kind, parsed, fileName: p.fileName, model },
   });
-  return normalized.result || {};
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const reportProgress = (message) => {
+    p.progress = message;
+    const text = document.querySelector('#photo-progress-text');
+    if (text) text.textContent = message;
+  };
+  let lastStatus = null;
+  for (let modelIndex = 0; modelIndex < models.length; modelIndex += 1) {
+    const model = models[modelIndex];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (modelIndex > 0) reportProgress('Основная модель занята — пробую резервную…');
+      else if (attempt > 0) reportProgress('Gemini перегружен — повторяю запрос…');
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      let response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ai.apiKey },
+          body: requestBody,
+          cache: 'no-store',
+        });
+      } catch {
+        if (attempt === 0) {
+          await pause(700);
+          continue;
+        }
+        if (modelIndex < models.length - 1) break;
+        throw new Error('Нет связи с Gemini API. Проверьте интернет и попробуйте ещё раз.');
+      }
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      if (response.ok) {
+        const text = extractGeminiText(data);
+        const parsed = parseGeminiAnswer(text);
+        const normalized = await api('/api/photo/parse', {
+          method: 'POST',
+          body: { kind: p.kind, parsed, fileName: p.fileName, model },
+        });
+        return normalized.result || {};
+      }
+      const message = data && data.error ? String(data.error.message || '') : '';
+      if (isTransientGeminiStatus(response.status)) {
+        lastStatus = response.status;
+        if (attempt === 0) {
+          await pause(1200);
+          continue;
+        }
+        break;
+      }
+      throw new Error(geminiErrorMessage(response.status, message, model));
+    }
+  }
+  if (lastStatus === 429) {
+    throw new Error('Превышен лимит Gemini API. Подождите минуту и повторите распознавание.');
+  }
+  if (lastStatus === 503) {
+    throw new Error('Gemini API сейчас перегружен (503). Запрос автоматически повторён, и резервная модель тоже не ответила. Попробуйте ещё раз через 20–30 секунд.');
+  }
+  throw new Error(`Gemini API временно недоступен${lastStatus ? ` (${lastStatus})` : ''}. Запрос автоматически повторён, но сервис не ответил. Попробуйте ещё раз через 20–30 секунд.`);
 }
 
 async function recognizePreparedPhoto() {
@@ -2530,6 +2569,7 @@ async function recognizePreparedPhoto() {
   if (!p || !p.base64) return;
   p.stage = 'recognizing';
   p.error = '';
+  p.progress = '';
   renderPhotoDialog();
   try {
     const result = await requestGeminiPhotoRecognition(p);

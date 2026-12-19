@@ -4,6 +4,24 @@
 // API только для сверки с каталогом и сохранения результата.
 
 export const GEMINI_DEFAULT_MODEL = 'gemini-flash-latest';
+export const GEMINI_FALLBACK_MODEL = 'gemini-flash-lite-latest';
+
+/** Основная модель, затем резервные: при 503/429 пробуем следующую. */
+export function geminiModelCandidates(primary) {
+  const models = [];
+  const add = (value) => {
+    const model = String(value || '').trim();
+    if (model && !models.includes(model)) models.push(model);
+  };
+  add(primary || GEMINI_DEFAULT_MODEL);
+  add(GEMINI_DEFAULT_MODEL);
+  add(GEMINI_FALLBACK_MODEL);
+  return models;
+}
+
+export function isTransientGeminiStatus(status) {
+  return [429, 500, 502, 503, 504].includes(Number(status));
+}
 
 export const PHOTO_RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -95,6 +113,11 @@ export function geminiErrorMessage(status, message, model) {
   if (status === 404) {
     return `Модель «${model}» недоступна для этого ключа. Измените модель в настройках распознавания.`;
   }
+  if (status === 503) {
+    return 'Gemini API временно перегружен (503). Обычно это ненадолго — попробуйте ещё раз через 20–30 секунд.';
+  }
+  if ([500, 502, 504].includes(Number(status))) {
+    return `Gemini API временно недоступен (${status}). Попробуйте ещё раз через 20–30 секунд.`;
+  }
   return `Gemini API ответил ошибкой ${status}${message ? `: ${message}` : ''}`;
 }
-

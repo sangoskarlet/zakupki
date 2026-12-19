@@ -27,6 +27,10 @@ const AI_KEY_STORAGE = 'zakupki_gemini_api_key_v1';
 const AI_MODEL_STORAGE = 'zakupki_gemini_model_v1';
 let cloudToken = localStorage.getItem(TOKEN_KEY) || '';
 const folderHandles = { prices: null, alcohol: null };
+// Быстрые правки количеств накапливаются и уходят одним пакетным запросом.
+const pendingMutations = new Map();
+let pendingMutationTimer = null;
+let mutationFlushPromise = null;
 
 const state = {
   data: null,
@@ -317,6 +321,13 @@ async function cloudPost(payload) {
 }
 
 async function api(path, options = {}) {
+  // Перед любым обычным запросом сначала сохраняем накопленные правки,
+  // чтобы сервер и интерфейс работали с актуальным состоянием.
+  if (!options.skipPendingFlush && path !== '/api/batch') {
+    while (pendingMutations.size || mutationFlushPromise) {
+      await flushPendingMutations();
+    }
+  }
   if (!cloudToken) {
     showLogin();
     const error = new Error('Требуется вход');
@@ -341,6 +352,60 @@ async function api(path, options = {}) {
   }
   delete data.ok;
   return data;
+}
+
+function scheduleMutationFlush(delay = 350) {
+  clearTimeout(pendingMutationTimer);
+  pendingMutationTimer = setTimeout(async () => {
+    try {
+      await flushPendingMutations();
+    } catch {
+      // Ошибка уже показана в flushPendingMutations; повторного throw не нужно.
+    }
+  }, delay);
+}
+
+function queueStateMutation(path, body) {
+  const existing = pendingMutations.get(path);
+  pendingMutations.set(path, existing ? { ...existing, ...body } : { ...body });
+  scheduleMutationFlush(350);
+}
+
+async function flushPendingMutations() {
+  if (mutationFlushPromise) return mutationFlushPromise;
+  if (!pendingMutations.size) return undefined;
+  clearTimeout(pendingMutationTimer);
+  pendingMutationTimer = null;
+  const operations = [];
+  for (const [path, body] of pendingMutations) operations.push({ method: 'POST', path, body });
+  pendingMutations.clear();
+  mutationFlushPromise = (async () => {
+    try {
+      const response = await api('/api/batch', {
+        method: 'POST',
+        body: { operations },
+        skipPendingFlush: true,
+      });
+      state.data = response.state;
+      render();
+      if (Array.isArray(response.result?.errors) && response.result.errors.length) {
+        toast(`Сохранено ${response.result.applied || 0} из ${operations.length}: ${response.result.errors.join(' ')}`, 'error');
+      }
+    } catch (error) {
+      if (error.code === 'AUTH') return;
+      toast(error.message || 'Не удалось сохранить изменения', 'error');
+      try {
+        state.data = await api('/api/state', { skipPendingFlush: true });
+      } catch {
+        // Если даже чтение не удалось, останется текущий экран с сообщением об ошибке.
+      }
+      render();
+    } finally {
+      mutationFlushPromise = null;
+      if (pendingMutations.size) scheduleMutationFlush(180);
+    }
+  })();
+  return mutationFlushPromise;
 }
 
 async function loadCloudFolderHandles() {
@@ -718,17 +783,8 @@ function renderMetro() {
     </div>`;
 }
 
-async function updateMetroItem(id, qty) {
-  try {
-    state.data = await api(`/api/metro/items/${encodeURIComponent(id)}`, {
-      method: 'POST',
-      body: { qty },
-    });
-    render();
-  } catch (error) {
-    toast(error.message, 'error');
-    render();
-  }
+function updateMetroItem(id, qty) {
+  queueStateMutation(`/api/metro/items/${encodeURIComponent(id)}`, { qty });
 }
 
 async function clearMetroOrder() {
@@ -1430,17 +1486,8 @@ async function scanZakaznik() {
   toast('В облачной версии «Заказник» обновляется из Google кнопкой «Обновить из Google».');
 }
 
-async function setZakaznikQty(id, qty) {
-  try {
-    state.data = await api(`/api/zakaznik/items/${encodeURIComponent(id)}`, {
-      method: 'POST',
-      body: { qty },
-    });
-    render();
-  } catch (error) {
-    toast(error.message, 'error');
-    render();
-  }
+function setZakaznikQty(id, qty) {
+  queueStateMutation(`/api/zakaznik/items/${encodeURIComponent(id)}`, { qty });
 }
 
 async function clearZakaznikCompany(company) {
@@ -1648,17 +1695,8 @@ function render() {
   }
 }
 
-async function updateItem(productId, patch) {
-  try {
-    state.data = await api(`/api/request/items/${encodeURIComponent(productId)}`, {
-      method: 'POST',
-      body: patch,
-    });
-    render();
-  } catch (error) {
-    toast(error.message, 'error');
-    render();
-  }
+function updateItem(productId, patch) {
+  queueStateMutation(`/api/request/items/${encodeURIComponent(productId)}`, patch);
 }
 
 async function suggestAllocation() {

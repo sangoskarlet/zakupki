@@ -333,6 +333,13 @@ function localDate(ms) {
   ).padStart(2, '0')}`;
 }
 
+function alcoholStockNumber(value) {
+  if (typeof value === 'string') {
+    return Number(value.replace(/\u00a0/g, '').replace(/\s+/g, '').replace(',', '.'));
+  }
+  return value;
+}
+
 function parseAlcoholWorkbook(buffer) {
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: false, raw: true });
   for (const sheetName of workbook.SheetNames) {
@@ -348,34 +355,101 @@ function parseAlcoholWorkbook(buffer) {
         /номенклатура|наименование/i.test(cleanText(row[1])) &&
         /свободно/i.test(cleanText(row[2])),
     );
-    if (headerIndex < 0) continue;
-    const items = [];
-    const seen = new Set();
-    let skipped = 0;
-    for (let index = headerIndex + 1; index < rows.length; index += 1) {
-      const row = rows[index] || [];
-      const article = cleanArticle(row[0]);
-      const name = cleanText(row[1]);
-      let stock = row[2];
-      if (typeof stock === 'string') {
-        stock = Number(stock.replace(/\u00a0/g, '').replace(/\s+/g, '').replace(',', '.'));
+    if (headerIndex >= 0) {
+      const items = [];
+      const seen = new Set();
+      let skipped = 0;
+      for (let index = headerIndex + 1; index < rows.length; index += 1) {
+        const row = rows[index] || [];
+        const article = cleanArticle(row[0]);
+        const name = cleanText(row[1]);
+        const stock = alcoholStockNumber(row[2]);
+        if (!article || !name || !Number.isFinite(stock) || stock < 0) {
+          skipped += 1;
+          continue;
+        }
+        const key = articleKey(article);
+        if (seen.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        seen.add(key);
+        items.push({ article, articleKey: key, name, stock });
       }
-      if (!article || !name || !Number.isFinite(stock) || stock < 0) {
-        skipped += 1;
-        continue;
+      if (items.length) {
+        return { sheetName, headerRow: headerIndex + 1, items, skipped, stockKind: 'alcohol' };
       }
-      const key = articleKey(article);
-      if (seen.has(key)) {
-        skipped += 1;
-        continue;
-      }
-      seen.add(key);
-      items.push({ article, articleKey: key, name, stock });
     }
-    if (items.length) return { sheetName, headerRow: headerIndex + 1, items, skipped };
+
+    // Второй формат «Остатки товаров на складах …» (с сериями):
+    // «Номенклатура», «Артикул», «Ед. изм.», «Итого». Первая строка
+    // артикула — итог по нему, следующие строки — серии; их не прибавляем.
+    let detailHeaderIndex = -1;
+    let columns = null;
+    for (let index = 0; index < rows.length; index += 1) {
+      const cells = (rows[index] || []).map(cleanText);
+      const nameCol = cells.findIndex((cell) => /^номенклатура$/i.test(cell));
+      const articleCol = cells.findIndex((cell) => /^артикул$/i.test(cell));
+      const unitCol = cells.findIndex((cell) => /^ед\.?\s*изм\.?$/i.test(cell));
+      if (nameCol < 0 || articleCol <= nameCol || unitCol <= articleCol) continue;
+      const qtyCol = cells.findIndex((cell, cellIndex) => cellIndex > unitCol && /^итого$/i.test(cell));
+      if (qtyCol >= 0) {
+        detailHeaderIndex = index;
+        columns = { nameCol, articleCol, unitCol, qtyCol };
+        break;
+      }
+    }
+    if (detailHeaderIndex >= 0) {
+      let stockDate = null;
+      for (let index = 0; index <= detailHeaderIndex && !stockDate; index += 1) {
+        for (const cell of rows[index] || []) {
+          const match = String(cell ?? '').match(/Период:\s*(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+          if (match) {
+            stockDate = `${match[3]}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')}`;
+            break;
+          }
+        }
+      }
+      const items = [];
+      const seen = new Set();
+      let skipped = 0;
+      for (let index = detailHeaderIndex + 1; index < rows.length; index += 1) {
+        const row = rows[index] || [];
+        const article = cleanArticle(row[columns.articleCol]);
+        const name = cleanText(row[columns.nameCol]);
+        const unit = cleanText(row[columns.unitCol]);
+        if (!article || !name || !unit) {
+          skipped += 1;
+          continue;
+        }
+        const key = articleKey(article);
+        if (seen.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        seen.add(key);
+        const rawStock = alcoholStockNumber(row[columns.qtyCol]);
+        const stock = Number.isFinite(rawStock) ? rawStock : 0;
+        if (stock < 0) {
+          skipped += 1;
+          continue;
+        }
+        items.push({ article, articleKey: key, name, stock, unit });
+      }
+      if (items.length) {
+        return {
+          sheetName,
+          headerRow: detailHeaderIndex + 1,
+          items,
+          skipped,
+          stockKind: 'nonalcohol',
+          stockDate,
+        };
+      }
+    }
   }
   throw new Error(
-    'В файле не найдена таблица остатков: ожидались столбцы «Номенклатура.Артикул», «Номенклатура», «Свободно».',
+    'В файле не найдена таблица остатков: ожидались столбцы «Номенклатура.Артикул / Номенклатура / Свободно» или «Номенклатура / Артикул / Ед. изм. / Итого».',
   );
 }
 
@@ -398,10 +472,10 @@ export async function parseAlcoholSourceBuffer(buffer, fileName, lastModified) {
   }
   const parsed = parseAlcoholWorkbook(workbookBuffer);
   return {
+    ...parsed,
     fileHash,
     sourceFileName: fileName,
     innerFileName,
-    stockDate: stockDateFromName(fileName) || localDate(lastModified),
-    ...parsed,
+    stockDate: stockDateFromName(fileName) || parsed.stockDate || localDate(lastModified),
   };
 }

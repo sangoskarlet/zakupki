@@ -939,11 +939,15 @@ function renderStockAlcohol() {
         <button class="btn btn-secondary" data-action="alcohol-scan">${icon('refresh')} Проверить папку</button>
       </div>
     </header>${renderAlcoholTabs()}`;
-  if (!a.stock) {
+  const sources = [
+    { label: 'Алкоголь', stock: a.stock || null },
+    { label: 'Безалкогольная продукция', stock: a.nonalcohol || null },
+  ].filter((entry) => entry.stock);
+  if (!sources.length) {
     return `${header}
       <div class="empty-panel">
-        <h3>Положите выгрузку остатков в папку</h3>
-        <p>Подойдёт ZIP из письма «Остатки Бонвин» или отдельный файл .xls / .xlsx. Приложение проверяет папку каждые 15 секунд.</p>
+        <h3>Положите выгрузки остатков в папку</h3>
+        <p>Подойдёт ZIP из письма «Остатки Бонвин» с алкоголем и отдельный .xls с безалкогольной продукцией. Приложение проверяет папку каждые 15 секунд.</p>
         <p class="folder-inline">${esc(d.alcoholFolder)}</p>
         <div class="topbar-actions" style="padding-top:0;justify-content:center">
           <button class="btn btn-secondary" data-action="pick-folder" data-kind="alcohol">${icon('folder')} Выбрать папку</button>
@@ -951,13 +955,28 @@ function renderStockAlcohol() {
         </div>
       </div>`;
   }
-  const stock = a.stock;
-  const diff = daysDifference(stock.stockDate, d.today);
-  let fresh;
-  if (diff === null) fresh = { cls: 'neutral', text: 'дата не указана' };
-  else if (diff <= 0) fresh = { cls: 'ok', text: 'остатки на сегодня' };
-  else if (diff === 1) fresh = { cls: 'warn', text: 'остатки от вчера' };
-  else fresh = { cls: 'bad', text: `остаткам ${diff} дн.` };
+  const sourceHeroes = sources
+    .map(({ label, stock }) => {
+      const diff = daysDifference(stock.stockDate, d.today);
+      let fresh;
+      if (diff === null) fresh = { cls: 'neutral', text: 'дата не указана' };
+      else if (diff <= 0) fresh = { cls: 'ok', text: 'остатки на сегодня' };
+      else if (diff === 1) fresh = { cls: 'warn', text: 'остатки от вчера' };
+      else fresh = { cls: 'bad', text: `остаткам ${diff} дн.` };
+      return `
+    <div class="alcohol-hero">
+      <div>
+        <p class="eyebrow">${esc(label)} · остатки «Бонвин»</p>
+        <div class="alcohol-date">${esc(stock.stockDateLabel)}</div>
+        <p class="alcohol-sub">${stock.itemCount} позиций с артикулом · файл «${esc(stock.sourceFileName)}»</p>
+      </div>
+      <div class="alcohol-hero-side">
+        <span class="chip ${fresh.cls}">${esc(fresh.text)}</span>
+        <div class="alcohol-folder" title="${esc(d.alcoholFolder)}">${esc(d.alcoholFolder)}</div>
+      </div>
+    </div>`;
+    })
+    .join('');
   const lastImport = d.imports.find((entry) => entry.kind === 'alcohol');
   const lastError = lastImport?.status === 'error' ? lastImport : null;
   const summary = a.summary;
@@ -967,9 +986,9 @@ function renderStockAlcohol() {
         .map(
           (line) => `
             <tr data-alcohol-row="${esc(line.articleKey)}" class="${line.overStock ? 'has-error' : ''}">
-              <td><div class="product-name">${esc(line.name)}</div>${line.overStock ? `<div class="product-sub"><span class="warn-text">Больше, чем свободно: ${line.stock} шт.</span></div>` : ''}</td>
+              <td><div class="product-name">${esc(line.name)}</div>${line.overStock || line.stockKind === 'nonalcohol' ? `<div class="product-sub">${line.stockKind === 'nonalcohol' ? '<span class="chip neutral">безалкогольное</span>' : ''}${line.overStock ? `<span class="warn-text">Больше, чем свободно: ${line.stock} шт.</span>` : ''}</div>` : ''}</td>
               <td class="alcohol-article">${esc(line.article)}</td>
-              <td class="alcohol-stock-cell">${line.stock}</td>
+              <td class="alcohol-stock-cell">${line.stock}${line.unit ? ` ${esc(line.unit)}` : ''}</td>
               <td class="col-qty"><input class="qty-input" data-alcohol-qty type="number" min="0" max="${line.stock}" step="1" inputmode="numeric" value="${line.qty}" aria-label="Количество: ${esc(line.name)}"></td>
               <td class="col-action"><button class="btn-link" data-action="alcohol-remove" data-article-key="${esc(line.articleKey)}">Убрать</button></td>
             </tr>`,
@@ -1009,22 +1028,12 @@ function renderStockAlcohol() {
       : '<span class="chip ok">Можно формировать файл</span>';
   return `${header}
     ${lastError ? `<div class="notice">${icon('alert')}<div><strong>Последний файл остатков не разобран.</strong> ${esc(lastError.fileName)}: ${esc(lastError.error)}</div></div>` : ''}
-    <div class="alcohol-hero">
-      <div>
-        <p class="eyebrow">Последние остатки «Бонвин»</p>
-        <div class="alcohol-date">${esc(stock.stockDateLabel)}</div>
-        <p class="alcohol-sub">${stock.itemCount} позиций с артикулом · файл «${esc(stock.sourceFileName)}»</p>
-      </div>
-      <div class="alcohol-hero-side">
-        <span class="chip ${fresh.cls}">${esc(fresh.text)}</span>
-        <div class="alcohol-folder" title="${esc(d.alcoholFolder)}">${esc(d.alcoholFolder)}</div>
-      </div>
-    </div>
+    ${sourceHeroes}
     <div class="search-card alcohol-search-card">
       <div class="section-head">
         <div><p class="eyebrow">Шаг 1</p><h2 class="section-title">Найти напиток или артикул</h2></div>
       </div>
-      <div class="search-big">${icon('search')}<input id="alcohol-search" type="search" placeholder="Например: Просекко, виски или 00121143" value="${esc(state.alcoholQuery)}" autocomplete="off" aria-label="Поиск по остаткам алкоголя"></div>
+      <div class="search-big">${icon('search')}<input id="alcohol-search" type="search" placeholder="Например: Просекко, Боржоми или 00121143" value="${esc(state.alcoholQuery)}" autocomplete="off" aria-label="Поиск по остаткам «Бонвин»"></div>
       <div id="alcohol-results" class="alcohol-results">${alcoholResultsMarkup()}</div>
     </div>
     <div class="section-head alcohol-draft-head">
@@ -1045,7 +1054,7 @@ function renderStockAlcohol() {
           </table>`
         : `<div class="table-empty"><strong>Заказ пока пуст</strong>Найдите напиток выше и нажмите «В заказ». Здесь появятся выбранные позиции.</div>`}
       <div class="summary-row">
-        <div class="summary-total"><span>В заказе</span><strong>${summary.positions} поз. · ${summary.totalBottles} бут.</strong></div>
+        <div class="summary-total"><span>В заказе</span><strong>${summary.positions} поз. · ${summary.totalBottles} ед.</strong></div>
         <div class="summary-issues">${exportStatus}</div>
       </div>
     </div>
@@ -1396,7 +1405,7 @@ function alcoholResultRow(item) {
   const atStockLimit = inOrder && item.qty >= item.stock;
   return `
     <div class="stock-row" data-stock-row="${esc(item.articleKey)}">
-      <div><div class="offer-name">${esc(item.name)}</div><div class="product-sub"><span>Артикул</span><span class="mono">${esc(item.article)}</span></div></div>
+      <div><div class="offer-name">${esc(item.name)}</div><div class="product-sub"><span>Артикул</span><span class="mono">${esc(item.article)}</span>${item.stockKind === 'nonalcohol' ? '<span class="chip neutral">безалкогольное</span>' : ''}</div></div>
       <div class="stock-qty"><span>Свободно</span><strong>${item.stock}</strong></div>
       <div class="stock-action">
         ${inOrder ? `<span class="chip ok">В заказе · ${item.qty}</span>` : ''}
@@ -1908,12 +1917,14 @@ async function scanAlcoholFolder({ silent = false } = {}) {
       render();
       return false;
     }
-    let imported = null;
+    const imported = [];
     const errors = [];
     for (const file of files) {
       try {
         const parsed = await parseAlcoholSourceBuffer(await file.arrayBuffer(), file.name, file.lastModified);
-        const previous = state.data.alcohol.stock;
+        const previous = parsed.stockKind === 'nonalcohol'
+          ? state.data.alcohol.nonalcohol
+          : state.data.alcohol.stock;
         if (
           previous &&
           previous.fileHash === parsed.fileHash &&
@@ -1927,12 +1938,12 @@ async function scanAlcoholFolder({ silent = false } = {}) {
           body: { stock: parsed },
         });
         state.data = response.state;
-        imported = response.result;
+        imported.push(response.result);
       } catch (error) {
         errors.push(`${file.name}: ${error.message}`);
       }
     }
-    if (imported) {
+    if (imported.length) {
       state.alcoholReq += 1;
       state.alcoholQuery = '';
       state.alcoholResults = [];
@@ -1941,12 +1952,16 @@ async function scanAlcoholFolder({ silent = false } = {}) {
       state.alcoholManualOpen = false;
     }
     render();
-    if (silent) return Boolean(imported);
+    if (silent) return imported.length > 0;
     if (errors.length) toast(`Ошибка импорта остатков: ${errors[0]}`, 'error');
-    else if (imported) toast(`Остатки загружены: ${imported.items} позиций.`);
-    else if (state.data.alcohol.stock) toast('Новых остатков нет — загружен последний файл.');
+    else if (imported.length) {
+      const summary = imported
+        .map((result) => `${result.stockKind === 'nonalcohol' ? 'безалкогольная продукция' : 'алкоголь'} — ${result.items} поз.`)
+        .join(', ');
+      toast(`Остатки загружены: ${summary}.`);
+    } else if (state.data.alcohol.stock || state.data.alcohol.nonalcohol) toast('Новых остатков нет — загружены последние файлы.');
     else toast(`В папке «${handle.name}» пока нет подходящих файлов остатков.`, 'error');
-    return Boolean(imported);
+    return imported.length > 0;
   } catch (error) {
     if (!silent) toast(error.message, 'error');
     render();
@@ -2031,7 +2046,7 @@ async function clearAlcoholOrder() {
 
 async function exportAlcohol() {
   const alcohol = state.data.alcohol;
-  if (!alcohol || !alcohol.stock) {
+  if (!alcohol || (!alcohol.stock && !alcohol.nonalcohol)) {
     toast('Сначала загрузите остатки склада.', 'error');
     return;
   }
@@ -2081,7 +2096,7 @@ async function exportAlcohol() {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
     const totalBottles = rows.reduce((sum, row) => sum + Number(row.qty || 0), 0);
-    toast(`Файл готов: ${fileName} · ${rows.length} поз. · ${totalBottles} бут.`);
+    toast(`Файл готов: ${fileName} · ${rows.length} поз. · ${totalBottles} ед.`);
   } catch (error) {
     toast(`Не удалось сформировать Excel: ${error.message}`, 'error');
     render();

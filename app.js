@@ -529,7 +529,10 @@ function supplierOptions(row) {
   for (const supplier of state.data.suppliers) {
     const offer = row.offers[supplier.id];
     if (!offer) continue;
-    html += `<option value="${supplier.id}" ${selected === supplier.id ? 'selected' : ''}>${esc(supplier.name)} · ${unitPrice(offer.price)} ₽/${esc(offer.unit)}</option>`;
+    const conversion = offer.converted
+      ? ` (из ${unitPrice(offer.sourcePrice)} ₽/${esc(offer.sourceUnit)})`
+      : '';
+    html += `<option value="${supplier.id}" ${selected === supplier.id ? 'selected' : ''}>${esc(supplier.name)} · ${unitPrice(offer.price)} ₽/${esc(offer.unit)}${conversion}</option>`;
   }
   if (selected !== 'auto' && !row.offers[selected]) {
     html += `<option value="${selected}" selected>${esc(supplierName(selected))} — нет предложения</option>`;
@@ -543,6 +546,10 @@ function requestRow(row) {
   const linkedCount = row.linkedSuppliers.length;
   const unit = row.unit || row.offers[row.cheapestSupplierId]?.unit || '';
   const search = row.name.toLowerCase().replace(/ё/g, 'е');
+  const conversionNotes = Object.entries(row.offers || {})
+    .filter(([, offer]) => offer.converted)
+    .map(([supplierId, offer]) => `${esc(supplierName(supplierId))}: 1 ${esc(offer.sourceUnit)} = ${esc(String(offer.unitFactor).replace('.', ','))} ${esc(offer.unit)}`)
+    .join(' · ');
   let sub;
   if (!linkedCount) sub = '<span class="warn-text">Не сопоставлено с прайсами</span>';
   else if (linkedCount < state.data.suppliers.length) sub = `Есть у ${linkedCount} из ${state.data.suppliers.length} поставщиков`;
@@ -551,7 +558,7 @@ function requestRow(row) {
     <tr data-product-id="${esc(row.productId)}" data-qty="${row.qty}" data-linked="${linkedCount ? '1' : '0'}" data-search="${esc(search)}" class="${hasQty ? 'has-qty' : ''} ${hasError ? 'has-error' : ''}">
       <td>
         <div class="product-name">${esc(row.name)}</div>
-        <div class="product-sub"><span>${unit ? `Ед.: ${esc(unit)}` : 'единица не определена'}</span><span class="dot"></span>${sub}</div>
+        <div class="product-sub"><span>${unit ? `Ед.: ${esc(unit)}` : 'единица не определена'}</span><span class="dot"></span>${sub}${conversionNotes ? `<span class="dot"></span><span class="converted-note">${conversionNotes}</span>` : ''}</div>
       </td>
       <td class="col-qty">
         <input class="qty-input" data-qty-input type="number" min="0" step="any" inputmode="decimal" value="${row.qty > 0 ? row.qty : ''}" placeholder="0" aria-label="Количество: ${esc(row.name)}">
@@ -601,6 +608,7 @@ function renderPurchase() {
   const rows = plan.rows;
   const withQty = rows.filter((row) => row.qty > 0).length;
   const unmatched = rows.filter((row) => !row.linkedSuppliers.length).length;
+  const undoCount = Object.keys(d.request?.allocationUndo?.previous || {}).length;
   const staleCount = Object.values(d.snapshots).filter((snapshot) =>
     ['expired', 'stale'].includes(snapshot.freshness?.state),
   ).length;
@@ -650,6 +658,7 @@ function renderPurchase() {
       <div class="section-actions">
         <button class="btn btn-primary" data-action="photo-fill" data-kind="vegetables">${icon('image')} Заполнить по фото</button>
         <button class="btn btn-secondary" data-action="autolink">${icon('refresh')} Автосвязать</button>
+        ${undoCount ? `<button class="btn btn-secondary" data-action="undo-suggest" title="Вернуть поставщиков, выбранных до последнего распределения">${icon('refresh')} Отменить распределение</button>` : ''}
         <button class="btn btn-secondary" data-action="suggest">${icon('sliders')} Подобрать распределение</button>
       </div>
     </div>
@@ -1536,7 +1545,7 @@ function renderModal() {
         </div>
         <div class="modal-body">
           <div id="modal-linked" class="modal-linked"></div>
-          <p class="modal-note">Найдите этот товар в прайсах и нажмите «Связать» у нужного поставщика. Связь сохранится для следующих закупок. Сравнивать можно только позиции в одной единице измерения.</p>
+          <p class="modal-note">Найдите этот товар в прайсах и нажмите «Связать» у нужного поставщика. Связь сохранится для следующих закупок. Если единицы отличаются, укажите пересчёт: <strong>сколько единиц товара в одной единице прайса</strong>. Например, упаковка 125 г: для товара в «шт» это <strong>1 кг = 8 шт</strong>.</p>
           <div class="search-big">${icon('search')}<input id="modal-search" type="search" value="${esc(state.modal.query)}" placeholder="Название товара в прайсе" autocomplete="off" aria-label="Поиск по прайсам"></div>
           <div id="modal-message"></div>
           <div id="modal-results" class="link-results"></div>
@@ -1560,9 +1569,48 @@ function updateModalLinked() {
   root.innerHTML = links
     .map(([supplierId]) => {
       const supplier = supplierById(supplierId);
-      return `<span class="linked-pill" style="--sup-color:${supplier?.color || '#888'}">${supplierDot(supplierId)}${esc(supplier?.name || supplierId)} <button data-action="unlink" data-supplier-id="${supplierId}" aria-label="Отвязать ${esc(supplier?.name || supplierId)}">×</button></span>`;
+      const conversion = product.unitConversions?.[supplierId];
+      const conversionText = conversion
+        ? ` · 1 ${esc(conversion.offerUnit)} = ${esc(String(conversion.factor).replace('.', ','))} ${esc(conversion.productUnit)}`
+        : '';
+      return `<span class="linked-pill" style="--sup-color:${supplier?.color || '#888'}">${supplierDot(supplierId)}${esc(supplier?.name || supplierId)}${conversionText} <button data-action="unlink" data-supplier-id="${supplierId}" aria-label="Отвязать ${esc(supplier?.name || supplierId)}">×</button></span>`;
     })
     .join('');
+}
+
+function suggestedUnitFactor(product, entry) {
+  const existing = product?.unitConversions?.[entry.supplierId];
+  if (
+    existing &&
+    existing.offerUnit === entry.offer.unit &&
+    existing.productUnit === product?.unit
+  ) {
+    const factor = Number(existing.factor);
+    if (Number.isFinite(factor) && factor > 0) return String(factor);
+  }
+  const row = state.data.plan?.rows?.find((candidate) => candidate.productId === product?.id);
+  const names = [
+    entry.offer.name,
+    product?.name || '',
+    ...Object.values(row?.offers || {}).map((offer) => offer.name),
+  ];
+  let grams = null;
+  for (const name of names) {
+    const match = String(name || '').match(/(\d+(?:[.,]\d+)?)\s*(кг|гр\.?|г)(?![а-яёa-z])/i);
+    if (!match) continue;
+    const value = Number(match[1].replace(',', '.'));
+    if (!Number.isFinite(value) || value <= 0) continue;
+    grams = /^кг/i.test(match[2]) ? value * 1000 : value;
+    break;
+  }
+  if (!grams) return '';
+  if (product?.unit === 'шт' && entry.offer.unit === 'кг') {
+    return String(Math.round((1000 / grams) * 1e6) / 1e6);
+  }
+  if (product?.unit === 'кг' && entry.offer.unit === 'шт') {
+    return String(Math.round((grams / 1000) * 1e6) / 1e6);
+  }
+  return '';
 }
 
 function updateModalResults() {
@@ -1583,13 +1631,19 @@ function updateModalResults() {
     .map((entry) => {
       const supplier = supplierById(entry.supplierId);
       const alreadyLinked = product?.links?.[entry.supplierId] === entry.offer.key;
-      const unitMismatch = product?.unit && entry.offer.unit !== product.unit;
+      const unitMismatch = Boolean(product?.unit && entry.offer.unit && entry.offer.unit !== product.unit);
+      const factorValue = unitMismatch ? suggestedUnitFactor(product, entry) : '';
+      const conversion = unitMismatch
+        ? `<div class="unit-convert"><span>1 ${esc(entry.offer.unit)} =</span><input type="number" data-unit-factor min="0.000001" step="any" inputmode="decimal" value="${esc(factorValue)}" aria-label="Сколько ${esc(product.unit)} в одном ${esc(entry.offer.unit)}"><span>${esc(product.unit)}</span></div>`
+        : '';
+      const disabled = alreadyLinked && !unitMismatch;
+      const label = alreadyLinked ? (unitMismatch ? 'Обновить' : 'Связано') : 'Связать';
       return `
         <div class="link-row" style="--sup-color:${supplier?.color || '#888'}">
           <div class="offer-sup">${supplierDot(entry.supplierId)}${esc(supplier?.name || entry.supplierId)}</div>
-          <div><div class="offer-name">${esc(entry.offer.name)}</div><div class="product-sub">${entry.offer.article ? `Артикул ${esc(entry.offer.article)}` : ''}${unitMismatch ? ' <span class="warn-text">другая единица</span>' : ''}</div></div>
+          <div><div class="offer-name">${esc(entry.offer.name)}</div><div class="product-sub">${entry.offer.article ? `Артикул ${esc(entry.offer.article)}` : ''}${unitMismatch ? ' <span class="warn-text">другая единица — укажите пересчёт</span>' : ''}</div>${conversion}</div>
           <div class="offer-unit">${esc(entry.offer.unit || '—')} · ${unitPrice(entry.offer.price)} ₽</div>
-          <button class="btn btn-small ${alreadyLinked ? '' : 'btn-primary'}" data-action="link-offer" data-supplier-id="${entry.supplierId}" data-key="${esc(entry.offer.key)}" ${alreadyLinked || unitMismatch ? 'disabled' : ''}>${alreadyLinked ? 'Связано' : unitMismatch ? 'Не та ед.' : 'Связать'}</button>
+          <button class="btn btn-small ${alreadyLinked ? '' : 'btn-primary'}" data-action="link-offer" data-supplier-id="${entry.supplierId}" data-key="${esc(entry.offer.key)}" ${disabled ? 'disabled' : ''}>${label}</button>
         </div>`;
     })
     .join('');
@@ -1623,9 +1677,8 @@ async function loadModalResults() {
   state.modal.error = null;
   updateModalResults();
   try {
-    const unit = product.unit ? `&unit=${encodeURIComponent(product.unit)}` : '';
     const data = await api(
-      `/api/offers/search?q=${encodeURIComponent(state.modal.query.trim())}&limit=60${unit}`,
+      `/api/offers/search?q=${encodeURIComponent(state.modal.query.trim())}&limit=60`,
     );
     if (requestId !== state.modalReq || !state.modal) return;
     state.modal.results = data.results;
@@ -1639,11 +1692,12 @@ async function loadModalResults() {
   }
 }
 
-async function linkOffer(productId, supplierId, key) {
+async function linkOffer(productId, supplierId, key, factor) {
   try {
+    const body = factor === undefined ? { supplierId, key } : { supplierId, key, factor };
     const data = await api(`/api/catalog/${encodeURIComponent(productId)}/links`, {
       method: 'POST',
-      body: { supplierId, key },
+      body,
     });
     state.data = data;
     render();
@@ -1729,6 +1783,27 @@ async function suggestAllocation() {
       button.disabled = false;
       button.classList.remove('loading-dots');
     }
+  }
+}
+
+async function undoAllocation() {
+  const button = $('[data-action="undo-suggest"]');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('loading-dots');
+  }
+  try {
+    const response = await api('/api/request/suggest/undo', { method: 'POST' });
+    state.data = response.state;
+    render();
+    if (response.result?.restored) {
+      toast(`Распределение отменено: восстановлены прежние поставщики (${response.result.restored} поз.).`);
+    } else {
+      toast('Отменять нечего — распределение уже неактуально.');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
   }
 }
 
@@ -3181,6 +3256,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'scan') return scanFolder();
   if (action === 'alcohol-scan') return scanAlcoholFolder();
   if (action === 'suggest') return suggestAllocation();
+  if (action === 'undo-suggest') return undoAllocation();
   if (action === 'autolink') return runAutoLink();
   if (action === 'remove-product') return removeProductFromRequest(actionButton.dataset.productId);
   if (action === 'add-offer-to-request') {
@@ -3240,7 +3316,24 @@ document.addEventListener('click', async (event) => {
   if (action === 'copy-path') return copyPriceFolder();
   if (action === 'match') return openMatch(actionButton.dataset.productId);
   if (action === 'link-offer' && state.modal) {
-    return linkOffer(state.modal.productId, actionButton.dataset.supplierId, actionButton.dataset.key);
+    const supplierId = actionButton.dataset.supplierId;
+    const key = actionButton.dataset.key;
+    const product = state.data.catalog.find((entry) => entry.id === state.modal.productId);
+    const result = state.modal.results.find(
+      (entry) => entry.supplierId === supplierId && entry.offer.key === key,
+    );
+    let factor;
+    if (product?.unit && result && result.offer.unit && result.offer.unit !== product.unit) {
+      const input = actionButton.closest('.link-row')?.querySelector('[data-unit-factor]');
+      const raw = String(input?.value || '').trim().replace(',', '.');
+      factor = Number(raw);
+      if (!raw || !Number.isFinite(factor) || factor <= 0) {
+        toast(`Укажите, сколько «${product.unit}» в одном «${result.offer.unit}».`, 'error');
+        input?.focus();
+        return undefined;
+      }
+    }
+    return linkOffer(state.modal.productId, supplierId, key, factor);
   }
   if (action === 'unlink' && state.modal) {
     return unlinkOffer(state.modal.productId, actionButton.dataset.supplierId);

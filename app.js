@@ -173,11 +173,24 @@ function supplierOrderText(supplierId) {
   const supplier = supplierById(supplierId);
   const rows = supplierOrderRows(supplierId);
   if (!supplier || !rows.length) return '';
-  const lines = rows.map((row) => {
-    const qty = qtyFormat.format(Number(row.qty));
-    return `${row.name} — ${qty}${row.unit ? ` ${row.unit}` : ''}`;
-  });
-  return ['Добрый вечер', '', ...lines].join('\n');
+  const mainLines = [];
+  const separateLines = [];
+  for (const row of rows) {
+    const total = Number(row.qty) || 0;
+    const separateQty = Math.min(Math.max(Number(row.separateQty) || 0, 0), total);
+    const mainQty = Math.round((total - separateQty) * 1000) / 1000;
+    const suffix = row.unit ? ` ${row.unit}` : '';
+    if (mainQty > 0) mainLines.push(`${row.name} — ${qtyFormat.format(mainQty)}${suffix}`);
+    if (separateQty > 0) separateLines.push(`${row.name} — ${qtyFormat.format(separateQty)}${suffix}`);
+  }
+  if (!mainLines.length && !separateLines.length) return '';
+  const lines = ['Добрый вечер', ''];
+  if (mainLines.length) lines.push(...mainLines);
+  if (separateLines.length) {
+    if (mainLines.length) lines.push('');
+    lines.push('Отдельная накладная', '', ...separateLines);
+  }
+  return lines.join('\n');
 }
 
 function showSupplierOrderText(supplierId) {
@@ -191,6 +204,7 @@ function showSupplierOrderText(supplierId) {
   const root = $('#order-text-root');
   if (!root) return;
   const info = state.data.plan.supplierTotals[supplierId];
+  const separateCount = rows.filter((row) => Number(row.separateQty) > 0).length;
   root.innerHTML = `
     <div class="modal-backdrop" data-action="order-text-backdrop">
       <div class="modal order-text-modal" role="dialog" aria-modal="true" aria-labelledby="order-text-title">
@@ -199,7 +213,7 @@ function showSupplierOrderText(supplierId) {
           <button type="button" class="modal-close" data-action="order-text-close" aria-label="Закрыть">×</button>
         </div>
         <div class="modal-body">
-          <p class="modal-note">${rows.length} поз. · ${money(info.total)} ₽ · только позиции этого поставщика, без цен. Текст можно скопировать в сообщение или скачать файлом.</p>
+          <p class="modal-note">${rows.length} поз. · ${money(info.total)} ₽ · только позиции этого поставщика, без цен.${separateCount ? ` В отдельной накладной: ${separateCount} поз.` : ''} Текст можно скопировать в сообщение или скачать файлом.</p>
           <textarea class="order-text" id="order-text-content" readonly aria-label="Текст заказа">${esc(text)}</textarea>
           <div class="order-text-actions">
             <button type="button" class="btn btn-primary" data-action="order-text-copy" data-supplier-id="${esc(supplierId)}">${icon('list')} Скопировать</button>
@@ -594,6 +608,8 @@ function requestRow(row) {
   const hasError = hasQty && !row.resolvedSupplierId;
   const linkedCount = row.linkedSuppliers.length;
   const unit = row.unit || row.offers[row.cheapestSupplierId]?.unit || '';
+  const separateQty = Math.min(Number(row.separateQty) || 0, row.qty || 0);
+  const hasSeparate = separateQty > 0;
   const search = row.name.toLowerCase().replace(/ё/g, 'е');
   const conversionNotes = Object.entries(row.offers || {})
     .filter(([, offer]) => offer.converted)
@@ -607,7 +623,7 @@ function requestRow(row) {
     <tr data-product-id="${esc(row.productId)}" data-qty="${row.qty}" data-linked="${linkedCount ? '1' : '0'}" data-search="${esc(search)}" class="${hasQty ? 'has-qty' : ''} ${hasError ? 'has-error' : ''}">
       <td>
         <div class="product-name">${esc(row.name)}</div>
-        <div class="product-sub"><span>${unit ? `Ед.: ${esc(unit)}` : 'единица не определена'}</span><span class="dot"></span>${sub}${conversionNotes ? `<span class="dot"></span><span class="converted-note">${conversionNotes}</span>` : ''}</div>
+        <div class="product-sub"><span>${unit ? `Ед.: ${esc(unit)}` : 'единица не определена'}</span><span class="dot"></span>${sub}${conversionNotes ? `<span class="dot"></span><span class="converted-note">${conversionNotes}</span>` : ''}${hasSeparate ? `<span class="dot"></span><span class="invoice-note">Отдельная накладная: ${qtyFormat.format(separateQty)} ${esc(unit)}</span>` : ''}</div>
       </td>
       <td class="col-qty">
         <input class="qty-input" data-qty-input type="number" min="0" step="any" inputmode="decimal" value="${row.qty > 0 ? row.qty : ''}" placeholder="0" aria-label="Количество: ${esc(row.name)}">
@@ -621,9 +637,14 @@ function requestRow(row) {
       <td class="col-total">${hasQty ? `<span class="line-total">${money(row.lineTotal)} ₽</span>` : '<span class="muted">—</span>'}</td>
       <td class="col-action">
         <div class="row-actions">
+          <label class="invoice-flag" title="Пометить товар для отдельной накладной. Если нужно и в основную, и в отдельную — укажите общее количество и укажите, сколько из него в отдельную.">
+            <input type="checkbox" data-separate-invoice ${hasSeparate ? 'checked' : ''} ${hasQty ? '' : 'disabled'}>
+            <span>Отдельная накладная</span>
+          </label>
           <button class="btn-link" data-action="match" data-product-id="${esc(row.productId)}">${linkedCount ? 'Изменить' : 'Сопоставить'}</button>
           <button class="btn-link btn-link-danger" data-action="remove-product" data-product-id="${esc(row.productId)}" title="Убрать позицию из «Позиций кухни»">Убрать</button>
         </div>
+        ${hasSeparate ? `<label class="separate-qty-row"><span>В отдельную:</span><input class="qty-input" data-separate-qty type="number" min="0" max="${row.qty}" step="any" inputmode="decimal" value="${separateQty}" aria-label="Количество в отдельной накладной: ${esc(row.name)}"><span>${esc(unit)}</span></label>` : ''}
       </td>
     </tr>`;
 }
@@ -3469,7 +3490,42 @@ document.addEventListener('change', (event) => {
       render();
       return;
     }
-    return updateItem(row.dataset.productId, { qty });
+    const patch = { qty };
+    const separateToggle = row.querySelector('[data-separate-invoice]');
+    if (separateToggle?.checked) {
+      const separateInput = row.querySelector('[data-separate-qty]');
+      const separateRaw = separateInput ? separateInput.value.trim().replace(',', '.') : row.dataset.qty;
+      const separateValue = separateRaw === '' ? 0 : Number(separateRaw);
+      if (Number.isFinite(separateValue) && separateValue >= 0) {
+        patch.separateQty = Math.min(separateValue, qty);
+      }
+    }
+    row.dataset.qty = String(qty);
+    return updateItem(row.dataset.productId, patch);
+  }
+  if (event.target.matches('[data-separate-invoice]')) {
+    const row = event.target.closest('[data-product-id]');
+    if (!row) return;
+    const qty = Number(row.dataset.qty) || 0;
+    if (event.target.checked && qty <= 0) {
+      event.target.checked = false;
+      toast('Сначала укажите количество товара.', 'error');
+      return;
+    }
+    return updateItem(row.dataset.productId, { separateQty: event.target.checked ? qty : 0 });
+  }
+  if (event.target.matches('[data-separate-qty]')) {
+    const row = event.target.closest('[data-product-id]');
+    if (!row) return;
+    const normalized = event.target.value.trim().replace(',', '.');
+    const separateQty = normalized === '' ? 0 : Number(normalized);
+    const qty = Number(row.dataset.qty) || 0;
+    if (!Number.isFinite(separateQty) || separateQty < 0 || separateQty > qty + 1e-9) {
+      toast(`Количество в отдельной накладной — от 0 до ${qtyFormat.format(qty)}.`, 'error');
+      render();
+      return;
+    }
+    return updateItem(row.dataset.productId, { separateQty });
   }
   if (event.target.matches('[data-supplier-select]')) {
     const row = event.target.closest('[data-product-id]');

@@ -77,6 +77,7 @@ const ICONS = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.6-8.6M15 8l3 3M18 5l2.5 2.5"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.7 9a2.4 2.4 0 1 1 4.1 1.6c-.9.8-1.8 1.2-1.8 2.5M12 17h.01"/>',
+  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
 };
 
 function icon(name, className = 'icon') {
@@ -176,7 +177,7 @@ function supplierOrderText(supplierId) {
     const qty = qtyFormat.format(Number(row.qty));
     return `${row.name} — ${qty}${row.unit ? ` ${row.unit}` : ''}`;
   });
-  return [`Заказ ${supplier.name} на ${shortDate(state.data.today)}`, '', ...lines].join('\n');
+  return ['Добрый вечер', '', ...lines].join('\n');
 }
 
 function showSupplierOrderText(supplierId) {
@@ -474,6 +475,54 @@ function renderSidebar() {
       <button class="folder-path" data-action="copy-path" title="${esc(folder)}">${esc(visiblePath)}</button>
       <div class="small">${isAlcohol ? 'Выбранная папка на этом ПК. Остатки — по кнопке «Проверить папку».' : 'Выбранная папка на этом ПК. Прайсы — по кнопке «Проверить папку».'}</div>
     </div>`}`;
+  renderMobileNav();
+}
+
+function renderMobileNav() {
+  const root = $('#mobile-nav');
+  if (!root) return;
+  const items = [
+    { id: 'purchase', label: 'Закупка', icon: 'cart' },
+    { id: 'prices', label: 'Прайсы', icon: 'list' },
+    { id: 'metro', label: 'Метро', icon: 'image' },
+    { id: 'alcohol', label: 'Алкоголь', icon: 'wine' },
+  ];
+  root.hidden = false;
+  root.innerHTML = `${items
+    .map(
+      (item) => `
+        <button class="mobile-nav-item ${state.view === item.id ? 'active' : ''}" data-nav="${item.id}" aria-current="${state.view === item.id ? 'page' : 'false'}">
+          ${icon(item.icon)}<span>${item.label}</span>
+        </button>`,
+    )
+    .join('')}
+    <button class="mobile-nav-item" data-action="mobile-more" aria-label="Ещё: помощь, пароль, распознавание фото">
+      ${icon('more')}<span>Ещё</span>
+    </button>`;
+}
+
+function closeMobileMenu() {
+  const root = $('#mobile-menu-root');
+  if (root) root.innerHTML = '';
+}
+
+function openMobileMenu() {
+  const root = $('#mobile-menu-root');
+  if (!root) return;
+  root.innerHTML = `
+    <div class="modal-backdrop mobile-menu-backdrop" data-action="mobile-menu-backdrop">
+      <div class="modal mobile-menu" role="dialog" aria-modal="true" aria-label="Дополнительные разделы">
+        <div class="modal-head">
+          <div><p class="eyebrow">Сервис</p><h2>Ещё</h2></div>
+          <button type="button" class="modal-close" data-action="mobile-menu-close" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body mobile-menu-body">
+          <button type="button" class="mobile-menu-item" data-action="mobile-menu-help">${icon('help')}<span><strong>Помощь</strong><small>Пошаговая инструкция</small></span></button>
+          <button type="button" class="mobile-menu-item" data-action="mobile-menu-ai">${icon('image')}<span><strong>Распознавание фото</strong><small>Ключ Gemini и модель</small></span></button>
+          <button type="button" class="mobile-menu-item" data-action="mobile-menu-password">${icon('key')}<span><strong>Сменить пароль</strong><small>Вход в приложение</small></span></button>
+        </div>
+      </div>
+    </div>`;
 }
 
 /* ---------- Закупка ---------- */
@@ -3156,6 +3205,32 @@ document.addEventListener('click', async (event) => {
   const actionButton = event.target.closest('[data-action]');
   if (!actionButton) return;
   const action = actionButton.dataset.action;
+  if (action === 'mobile-more') {
+    openMobileMenu();
+    return undefined;
+  }
+  if (action === 'mobile-menu-close') {
+    closeMobileMenu();
+    return undefined;
+  }
+  if (action === 'mobile-menu-backdrop') {
+    if (event.target === actionButton) closeMobileMenu();
+    return undefined;
+  }
+  if (action === 'mobile-menu-help') {
+    closeMobileMenu();
+    return startTour();
+  }
+  if (action === 'mobile-menu-ai') {
+    closeMobileMenu();
+    openAiSettings();
+    return undefined;
+  }
+  if (action === 'mobile-menu-password') {
+    closeMobileMenu();
+    showPasswordDialog();
+    return undefined;
+  }
   if (action === 'help') return startTour();
   if (action === 'tour-close') {
     closeTour();
@@ -3797,6 +3872,12 @@ async function changePassword(event) {
 function showLogin(message = '') {
   const root = $('#login-root');
   if (!root) return;
+  const mobileNav = $('#mobile-nav');
+  if (mobileNav) {
+    mobileNav.hidden = true;
+    mobileNav.innerHTML = '';
+  }
+  closeMobileMenu();
   root.hidden = false;
   root.innerHTML = `
     <div class="login-screen">

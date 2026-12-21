@@ -679,6 +679,7 @@ function renderPurchase() {
   const withQty = rows.filter((row) => row.qty > 0).length;
   const unmatched = rows.filter((row) => !row.linkedSuppliers.length).length;
   const undoCount = Object.keys(d.request?.allocationUndo?.previous || {}).length;
+  const hasAllocationReport = Array.isArray(d.request?.allocationUndo?.details?.changes);
   const staleCount = Object.values(d.snapshots).filter((snapshot) =>
     ['expired', 'stale'].includes(snapshot.freshness?.state),
   ).length;
@@ -729,6 +730,7 @@ function renderPurchase() {
         <button class="btn btn-primary" data-action="photo-fill" data-kind="vegetables">${icon('image')} Заполнить по фото</button>
         <button class="btn btn-secondary" data-action="autolink">${icon('refresh')} Автосвязать</button>
         ${undoCount ? `<button class="btn btn-secondary" data-action="undo-suggest" title="Вернуть поставщиков, выбранных до последнего распределения">${icon('refresh')} Отменить распределение</button>` : ''}
+        ${hasAllocationReport ? `<button class="btn btn-secondary" data-action="allocation-report" title="Показать, какие позиции и поставщики изменились после подбора">${icon('list')} Что изменилось</button>` : ''}
         <button class="btn btn-secondary" data-action="suggest">${icon('sliders')} Подобрать распределение</button>
       </div>
     </div>
@@ -1843,7 +1845,12 @@ async function suggestAllocation() {
     state.data = response.state;
     render();
     if (response.result.feasible) {
-      toast(`Распределение подобрано. Итого: ${money(response.result.total)} ₽. Проверьте заказ перед отправкой.`);
+      const details = response.result.details || state.data.request?.allocationUndo?.details;
+      if (details) {
+        openAllocationReport();
+      } else {
+        toast(`Распределение подобрано. Итого: ${money(response.result.total)} ₽. Проверьте заказ перед отправкой.`);
+      }
     } else {
       toast(response.result.reason, 'error');
     }
@@ -1875,6 +1882,114 @@ async function undoAllocation() {
     toast(error.message, 'error');
     render();
   }
+}
+
+function closeAllocationReport() {
+  const root = $('#allocation-report-root');
+  if (root) root.innerHTML = '';
+}
+
+function allocationPriceText(price, unit) {
+  if (price === null || price === undefined || !Number.isFinite(Number(price))) return '—';
+  return `${unitPrice(price)} ₽${unit ? ` за ${unit}` : ''}`;
+}
+
+function allocationChangeHtml(change, details) {
+  const unit = change.unit || '';
+  const toSupplier = supplierById(change.toSupplierId);
+  const toName = toSupplier?.name || 'новый поставщик';
+  const fromName = change.fromSupplierId ? supplierName(change.fromSupplierId) : 'не выбран';
+  const delta = Number(change.delta) || 0;
+  let reason;
+  if (delta < 0) {
+    reason = `Дешевле на ${money(-delta)} ₽: у «${toName}» ${allocationPriceText(change.toPrice, unit)} вместо ${allocationPriceText(change.fromPrice, unit)}.`;
+  } else if (delta > 0) {
+    const afterTotal = Number(details.afterSuppliers?.[change.toSupplierId]) || 0;
+    const minAmount = Number(toSupplier?.minAmount) || 0;
+    const without = afterTotal - (Number(change.toLineTotal) || 0);
+    if (minAmount > 0 && without < minAmount - 0.005) {
+      reason = `Дороже на ${money(delta)} ₽, но без этой позиции «${toName}» набрал бы только ${money(without)} ₽ из минимальных ${money(minAmount)} ₽.`;
+    } else {
+      reason = `Дороже на ${money(delta)} ₽ — часть общего перераспределения, чтобы сохранить минимальные суммы и меньший итог.`;
+    }
+  } else {
+    reason = 'Сумма по позиции не изменилась; поставщик выбран с учётом минимальных сумм.';
+  }
+  return `
+    <article class="allocation-change">
+      <div class="allocation-change-head">
+        <div>
+          <div class="product-name">${esc(change.name)}</div>
+          <div class="product-sub">${qtyFormat.format(Number(change.qty) || 0)} ${esc(unit)}</div>
+        </div>
+        <div class="allocation-diff ${delta < 0 ? 'is-cheaper' : delta > 0 ? 'is-pricier' : ''}">${delta < 0 ? `−${money(-delta)} ₽` : delta > 0 ? `+${money(delta)} ₽` : '0 ₽'}</div>
+      </div>
+      <div class="allocation-route">
+        <div class="allocation-party"><span class="eyebrow">Было</span><strong>${esc(fromName)}</strong><span class="allocation-price">${esc(allocationPriceText(change.fromPrice, unit))}</span></div>
+        <div class="allocation-route-arrow" aria-hidden="true">→</div>
+        <div class="allocation-party"><span class="eyebrow">Стало</span><strong>${esc(toName)}</strong><span class="allocation-price">${esc(allocationPriceText(change.toPrice, unit))}</span></div>
+      </div>
+      <p class="allocation-reason">${esc(reason)}</p>
+    </article>`;
+}
+
+function openAllocationReport() {
+  const root = $('#allocation-report-root');
+  if (!root) return;
+  const details = state.data?.request?.allocationUndo?.details;
+  if (!details || !Array.isArray(details.changes)) {
+    toast('Отчёт о распределении уже недоступен: распределение отменили или данные обновились.', 'error');
+    return;
+  }
+  const before = Number(details.beforeTotal) || 0;
+  const after = Number(details.afterTotal) || 0;
+  const saving = Number(details.saving) || 0;
+  const changes = details.changes;
+  const activeCount = Number(details.activeCount) || 0;
+  const savingText = saving > 0
+    ? `Экономия ${money(saving)} ₽`
+    : saving < 0
+      ? `Дороже на ${money(-saving)} ₽`
+      : 'Итог не изменился';
+  const supplierRows = state.data.suppliers
+    .map((supplier) => ({
+      supplier,
+      before: Number(details.beforeSuppliers?.[supplier.id]) || 0,
+      after: Number(details.afterSuppliers?.[supplier.id]) || 0,
+    }))
+    .filter((entry) => entry.before > 0 || entry.after > 0);
+  const supplierHtml = supplierRows
+    .map(
+      (entry) => `
+        <div class="allocation-supplier ${entry.before !== entry.after ? 'is-changed' : ''}">
+          <div class="allocation-supplier-name">${esc(entry.supplier.name)}</div>
+          <div class="allocation-supplier-flow"><span>${money(entry.before)} ₽</span><span class="allocation-mini-arrow" aria-hidden="true">→</span><strong>${money(entry.after)} ₽</strong></div>
+        </div>`,
+    )
+    .join('');
+  root.innerHTML = `
+    <div class="modal-backdrop allocation-backdrop" data-action="allocation-report-backdrop">
+      <div class="modal allocation-modal" role="dialog" aria-modal="true" aria-labelledby="allocation-report-title">
+        <div class="modal-head">
+          <div><p class="eyebrow">Подбор распределения</p><h2 id="allocation-report-title">Что изменилось</h2></div>
+          <button type="button" class="modal-close" data-action="allocation-report-close" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body allocation-body">
+          <div class="allocation-summary">
+            <div class="allocation-total"><span>Было</span><strong>${money(before)} ₽</strong></div>
+            <div class="allocation-summary-arrow" aria-hidden="true">→</div>
+            <div class="allocation-total"><span>Стало</span><strong>${money(after)} ₽</strong></div>
+            <div class="allocation-saving ${saving > 0 ? 'is-good' : saving < 0 ? 'is-bad' : ''}">${icon(saving < 0 ? 'alert' : 'check')}${savingText}</div>
+          </div>
+          <p class="allocation-count">${changes.length ? `Изменено <strong>${changes.length}</strong> из ${activeCount} позиций с количеством.` : 'Ни одна позиция не сменила поставщика.'}</p>
+          <div class="allocation-why">${icon('help')}<div><strong>Почему так.</strong> Подбор ищет минимальную итоговую сумму при условии, что каждый используемый поставщик получает заказ не меньше своей минимальной суммы. Поэтому часть позиций может подорожать — это компромисс ради минималки, но общий итог получается ниже.</div></div>
+          ${supplierHtml ? `<div class="allocation-suppliers"><p class="eyebrow">Суммы по поставщикам</p><div class="allocation-supplier-grid">${supplierHtml}</div></div>` : ''}
+          <div class="allocation-changes-head"><p class="eyebrow">Перераспределено</p><h3>Позиции</h3></div>
+          <div class="allocation-changes">${changes.length ? changes.map((change) => allocationChangeHtml(change, details)).join('') : `<div class="allocation-empty">${icon('check')}<div><strong>Перераспределять было нечего.</strong> Текущий выбор поставщиков уже совпадает с лучшим допустимым вариантом.</div></div>`}</div>
+          <div class="allocation-footer"><button type="button" class="btn btn-primary" data-action="allocation-report-close">Понятно</button></div>
+        </div>
+      </div>
+    </div>`;
 }
 
 async function runAutoLink() {
@@ -3353,6 +3468,18 @@ document.addEventListener('click', async (event) => {
   if (action === 'alcohol-scan') return scanAlcoholFolder();
   if (action === 'suggest') return suggestAllocation();
   if (action === 'undo-suggest') return undoAllocation();
+  if (action === 'allocation-report') {
+    openAllocationReport();
+    return undefined;
+  }
+  if (action === 'allocation-report-close') {
+    closeAllocationReport();
+    return undefined;
+  }
+  if (action === 'allocation-report-backdrop') {
+    if (event.target === actionButton) closeAllocationReport();
+    return undefined;
+  }
   if (action === 'autolink') return runAutoLink();
   if (action === 'remove-product') return removeProductFromRequest(actionButton.dataset.productId);
   if (action === 'add-offer-to-request') {
@@ -3619,6 +3746,10 @@ document.addEventListener('input', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('#allocation-report-root')?.innerHTML.trim()) {
+    closeAllocationReport();
+    return;
+  }
   if (event.key === 'Escape' && state.aiModal) {
     closeAiSettings();
     return;

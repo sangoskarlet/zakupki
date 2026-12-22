@@ -2,7 +2,7 @@ import {
   parsePriceSourceBuffer,
   parseAlcoholSourceBuffer,
   preferPriceSnapshot,
-} from './browser-importers.js?v=20261222-price-freshness';
+} from './browser-importers.js?v=20261222-price-freshness2';
 import {
   loadFolderHandle,
   saveFolderHandle,

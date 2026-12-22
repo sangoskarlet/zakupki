@@ -260,7 +260,8 @@ function snapshotDateRank(snapshot) {
 
 /**
  * Какой снимок поставщика выбрать, если в папке/архиве несколько его прайсов.
- * Сначала — более свежий период действия. При одинаковом периоде:
+ * Сначала — более свежий период действия, если даты распознаны у обоих файлов.
+ * Если дату не удалось прочитать, её отсутствие не мешает выбрать новый файл:
  * более новый файл (по времени изменения) может заменить старый, если в нём
  * не меньше 75% строк; тендерная выжимка (104 из 2336) так не проходит.
  * Старый полный прайс может победить более свежую выжимку, только если он
@@ -270,7 +271,7 @@ export function preferPriceSnapshot(candidate, previous, candidateModifiedAt = 0
   if (!previous) return true;
   const candidateDate = snapshotDateRank(candidate);
   const previousDate = snapshotDateRank(previous);
-  if (candidateDate !== previousDate) return candidateDate > previousDate;
+  if (candidateDate && previousDate && candidateDate !== previousDate) return candidateDate > previousDate;
   const candidateCount = candidate.offers?.length || 0;
   const previousCount = previous.offers?.length || 0;
   const candidateModified = Number(candidateModifiedAt) || 0;

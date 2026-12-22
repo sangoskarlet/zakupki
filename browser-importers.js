@@ -252,10 +252,42 @@ export async function parsePriceWorkbookBuffer(buffer, fileName) {
   return { fileName, fileHash, snapshots, ignoredSheets, orderNames };
 }
 
+function snapshotDateRank(snapshot) {
+  const from = String(snapshot.validFrom || '');
+  const to = String(snapshot.validTo || '');
+  return to > from ? to : from;
+}
+
+/**
+ * Какой снимок поставщика выбрать, если в папке/архиве несколько его прайсов.
+ * Сначала — более свежий период действия. При одинаковом периоде:
+ * более новый файл (по времени изменения) может заменить старый, если в нём
+ * не меньше 75% строк; тендерная выжимка (104 из 2336) так не проходит.
+ * Старый полный прайс может победить более свежую выжимку, только если он
+ * существенно полнее (в 2+ раза). Без времени изменения — прежний выбор по полноте.
+ */
+export function preferPriceSnapshot(candidate, previous, candidateModifiedAt = 0, previousModifiedAt = 0) {
+  if (!previous) return true;
+  const candidateDate = snapshotDateRank(candidate);
+  const previousDate = snapshotDateRank(previous);
+  if (candidateDate !== previousDate) return candidateDate > previousDate;
+  const candidateCount = candidate.offers?.length || 0;
+  const previousCount = previous.offers?.length || 0;
+  const candidateModified = Number(candidateModifiedAt) || 0;
+  const previousModified = Number(previousModifiedAt) || 0;
+  if (candidateModified > previousModified) {
+    return candidateCount >= previousCount * 0.75;
+  }
+  if (previousModified > candidateModified) {
+    return candidateCount >= previousCount * 2;
+  }
+  return candidateCount > previousCount;
+}
+
 /**
  * Разбирает ZIP с прайсами. Внутри может быть несколько книг разных поставщиков.
- * Для одного поставщика оставляем самый полный снимок: например, «Эссе Тендер»
- * (104 позиции) не должен затирать полный прайс (2336 позиций).
+ * Для одного поставщика оставляем более свежий снимок, а при равных датах —
+ * самый полный: «Эссе Тендер» (104 позиции) не затирает полный прайс (2336 позиций).
  */
 export async function parsePriceArchiveBuffer(buffer, fileName) {
   const entries = unzipSync(new Uint8Array(buffer));
@@ -279,7 +311,7 @@ export async function parsePriceArchiveBuffer(buffer, fileName) {
       const parsed = await parsePriceWorkbookBuffer(arrayBuffer, innerName);
       for (const snapshot of parsed.snapshots) {
         const previous = snapshotsBySupplier.get(snapshot.supplierId);
-        if (!previous || snapshot.offers.length > previous.offers.length) {
+        if (preferPriceSnapshot(snapshot, previous)) {
           snapshotsBySupplier.set(snapshot.supplierId, snapshot);
         }
       }

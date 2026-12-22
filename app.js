@@ -1,7 +1,8 @@
 import {
   parsePriceSourceBuffer,
   parseAlcoholSourceBuffer,
-} from './browser-importers.js';
+  preferPriceSnapshot,
+} from './browser-importers.js?v=20261222-price-freshness';
 import {
   loadFolderHandle,
   saveFolderHandle,
@@ -2100,8 +2101,8 @@ async function scanFolder({ silent = false } = {}) {
         const parsed = await parsePriceSourceBuffer(await file.arrayBuffer(), file.name);
         for (const snapshot of parsed.snapshots) {
           const previous = snapshotsBySupplier.get(snapshot.supplierId);
-          if (!previous || snapshot.offers.length > previous.offers.length) {
-            snapshotsBySupplier.set(snapshot.supplierId, snapshot);
+          if (!previous || preferPriceSnapshot(snapshot, previous.snapshot, file.lastModified, previous.modifiedAt)) {
+            snapshotsBySupplier.set(snapshot.supplierId, { snapshot, modifiedAt: Number(file.lastModified) || 0 });
           }
         }
         for (const name of parsed.orderNames || []) {
@@ -2115,7 +2116,7 @@ async function scanFolder({ silent = false } = {}) {
         errors.push(`${file.name}: ${error.message}`);
       }
     }
-    const snapshots = [...snapshotsBySupplier.values()];
+    const snapshots = [...snapshotsBySupplier.values()].map((entry) => entry.snapshot);
     const hasNewSnapshot = snapshots.some((snapshot) => {
       const previous = state.data.snapshots[snapshot.supplierId];
       return !previous || previous.fileHash !== snapshot.fileHash || previous.sheetName !== snapshot.sheetName;

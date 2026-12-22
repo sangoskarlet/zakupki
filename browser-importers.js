@@ -148,6 +148,13 @@ function makeOffer(row, rowIndex, name, unitRaw, priceRaw, articleRaw) {
 function parseSupplierSheet(sheetName, rows, supplierId) {
   const headerIndex = rows.findIndex((row) => PRICE_HEADER_FINDERS[supplierId]?.(row));
   if (headerIndex < 0) return null;
+  const headerRow = rows[headerIndex] || [];
+  // У Хореки бывает то одна колонка цены, то две («без НДС» и «с НДС»).
+  // Берём последнюю колонку, начинающуюся с «Цена»: это цена с НДС.
+  const horekaPriceColumn = headerRow.reduce(
+    (found, cell, column) => (normName(cell).startsWith('цена') ? column : found),
+    -1,
+  );
   const offers = [];
   for (let index = headerIndex + 1; index < rows.length; index += 1) {
     const row = rows[index] || [];
@@ -157,9 +164,11 @@ function parseSupplierSheet(sheetName, rows, supplierId) {
     } else if (supplierId === 'felisa') {
       offer = makeOffer(row, index, row[2], row[7], row[8], row[0]);
     } else {
-      // В новой выгрузке Хореки добавилась колонка «% НДС», и цена с НДС
-      // переехала из седьмой колонки в девятую. Старый формат тоже поддерживаем.
-      const priceRaw = parsePrice(row[8]) !== null ? row[8] : row[6];
+      // Формат Хореки меняется: 2.12 — цена в колонке 6, 16.12 — цены в 7 и 8,
+      // 23.12 — только цена с НДС в колонке 7. Ориентируемся на заголовок.
+      const priceRaw = horekaPriceColumn >= 0
+        ? row[horekaPriceColumn]
+        : (parsePrice(row[8]) !== null ? row[8] : row[6]);
       offer = makeOffer(row, index, row[0], row[3], priceRaw, null);
     }
     if (offer) offers.push(offer);

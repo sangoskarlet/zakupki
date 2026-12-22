@@ -2,7 +2,7 @@ import {
   parsePriceSourceBuffer,
   parseAlcoholSourceBuffer,
   preferPriceSnapshot,
-} from './browser-importers.js?v=20261222-price-delete';
+} from './browser-importers.js?v=20261222-horeka-columns';
 import {
   loadFolderHandle,
   saveFolderHandle,

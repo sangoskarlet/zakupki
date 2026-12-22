@@ -1436,3 +1436,13 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
   .allocation-reason { font-size: 11px; }
   .allocation-footer .btn { width: 100%; }
 }
+
+/* ---------- Удаление загруженного прайса ---------- */
+
+.price-source-actions { display: flex; justify-content: flex-end; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.price-delete-button { color: var(--danger); }
+.price-delete-button:hover { color: #8f3e2b; background: var(--danger-soft); }
+
+@media (max-width: 720px) {
+  .price-source-actions .price-delete-button { width: 100%; justify-content: center; }
+}

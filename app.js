@@ -2,7 +2,7 @@ import {
   parsePriceSourceBuffer,
   parseAlcoholSourceBuffer,
   preferPriceSnapshot,
-} from './browser-importers.js?v=20261222-price-freshness2';
+} from './browser-importers.js?v=20261222-price-delete';
 import {
   loadFolderHandle,
   saveFolderHandle,
@@ -907,6 +907,9 @@ function renderPrices() {
           <div class="price-source-meta"><span class="chip neutral">${snapshot.offerCount} позиций</span>${units}</div>
           <div class="price-source-file">Файл: ${esc(snapshot.fileName)} · лист «${esc(snapshot.sheetName)}» · загружен ${formatDateTime(snapshot.importedAt)}</div>
           <div class="supplier-terms">${esc(supplier.terms)}</div>
+          <div class="price-source-actions">
+            <button type="button" class="btn btn-ghost btn-small price-delete-button" data-action="delete-price" data-supplier-id="${esc(supplier.id)}" title="Удалить загруженный прайс этого поставщика из облака">${icon('trash')} Удалить прайс</button>
+          </div>
         </article>`;
     })
     .join('');
@@ -922,7 +925,9 @@ function renderPrices() {
             ? 'загружен'
             : entry.status === 'updated'
               ? 'обновлён'
-              : entry.status;
+              : entry.status === 'deleted'
+                ? 'удалён'
+                : entry.status;
       return `<div class="log-row"><span class="log-time">${formatDateTime(entry.at)}</span><span class="log-file">${esc(entry.fileName)}</span><span class="log-status ${entry.status === 'error' ? 'error' : ''}">${esc(label)}${entry.offers ? ` · ${entry.offers} поз.` : ''}</span></div>`;
     })
     .join('');
@@ -1879,6 +1884,35 @@ async function undoAllocation() {
     } else {
       toast('Отменять нечего — распределение уже неактуально.');
     }
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
+  }
+}
+
+async function deletePriceSnapshot(supplierId, button = null) {
+  const supplier = supplierById(supplierId);
+  const snapshot = state.data?.snapshots?.[supplierId];
+  const title = supplier?.name || supplierId;
+  if (!snapshot) {
+    toast('Прайс уже удалён или ещё не загружен.', 'error');
+    render();
+    return;
+  }
+  const confirmed = window.confirm(
+    `Удалить прайс «${title}»?\n\nФайл «${snapshot.fileName || ''}» (${snapshot.offerCount || 0} поз.) будет убран из облака. Количества и выбранные поставщики в заявке сохранятся; позиции, выбранные у этого поставщика, останутся без цены до загрузки нового прайса.`,
+  );
+  if (!confirmed) return;
+  if (button) {
+    button.disabled = true;
+    button.classList.add('loading-dots');
+  }
+  try {
+    const response = await api(`/api/prices/${encodeURIComponent(supplierId)}`, { method: 'DELETE' });
+    state.data = response.state;
+    render();
+    const result = response.result || {};
+    toast(`Прайс «${title}» удалён${result.offerCount ? ` (${result.offerCount} поз.)` : ''}. Теперь можно загрузить новый файл.`);
   } catch (error) {
     toast(error.message, 'error');
     render();
@@ -3468,6 +3502,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'scan') return scanFolder();
   if (action === 'alcohol-scan') return scanAlcoholFolder();
   if (action === 'suggest') return suggestAllocation();
+  if (action === 'delete-price') return deletePriceSnapshot(actionButton.dataset.supplierId, actionButton);
   if (action === 'undo-suggest') return undoAllocation();
   if (action === 'allocation-report') {
     openAllocationReport();

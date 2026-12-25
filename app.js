@@ -2,7 +2,8 @@ import {
   parsePriceSourceBuffer,
   parseAlcoholSourceBuffer,
   preferPriceSnapshot,
-} from './browser-importers.js?v=20261222-horeka-columns';
+} from './browser-importers.js?v=20261225-piece-text';
+import { orderTextUnit } from './order-text-rules.js?v=20261225-piece-text';
 import {
   loadFolderHandle,
   saveFolderHandle,
@@ -180,7 +181,8 @@ function supplierOrderText(supplierId) {
     const total = Number(row.qty) || 0;
     const separateQty = Math.min(Math.max(Number(row.separateQty) || 0, 0), total);
     const mainQty = Math.round((total - separateQty) * 1000) / 1000;
-    const suffix = row.unit ? ` ${row.unit}` : '';
+    const displayUnit = orderTextUnit(row);
+    const suffix = displayUnit ? ` ${displayUnit}` : '';
     if (mainQty > 0) mainLines.push(`${row.name} — ${qtyFormat.format(mainQty)}${suffix}`);
     if (separateQty > 0) separateLines.push(`${row.name} — ${qtyFormat.format(separateQty)}${suffix}`);
   }

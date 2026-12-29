@@ -1446,3 +1446,32 @@ h3 { font-size: 15px; font-weight: 650; margin: 0; }
 @media (max-width: 720px) {
   .price-source-actions .price-delete-button { width: 100%; justify-content: center; }
 }
+
+/* ---------- Ручная цена ---------- */
+
+.request-table th.col-price, .request-table td.col-price { width: 130px; }
+.request-table .col-price .price-value { white-space: nowrap; }
+.price-value-manual { color: #9a5e1f; }
+.price-manual-note { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin: 4px 0 2px; }
+.price-manual-badge { display: inline-block; padding: 2px 6px; border-radius: 99px; background: #fbeed5; color: #885b22; font-size: 10px; font-weight: 700; line-height: 1.25; }
+.price-old { color: var(--muted); font-size: 10px; text-decoration: line-through; white-space: nowrap; }
+.price-edit-links { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 3px; }
+.price-edit-link { font-size: 11px; }
+.price-edit-modal { width: min(520px, 100%); }
+.price-edit-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.price-edit-total { flex: 1 1 150px; display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fbfaf4; }
+.price-edit-total span { color: var(--muted); font-size: 11px; font-weight: 600; }
+.price-edit-total strong { font-family: var(--serif); font-size: 21px; line-height: 1.15; }
+.price-edit-total.is-manual { background: #fbf1df; border-color: #ebd2ab; }
+.price-edit-total.is-manual strong { color: #885b22; }
+.price-edit-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; color: #4c594f; font-size: 12px; font-weight: 600; }
+.price-edit-field input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: #fff; color: var(--ink); font: inherit; font-size: 20px; font-weight: 650; outline: none; }
+.price-edit-field input:focus { border-color: #b8c9bf; box-shadow: 0 0 0 3px rgba(63, 139, 97, 0.09); }
+.price-edit-why { margin-bottom: 10px; }
+.price-edit-error { margin: 0 0 10px; padding: 8px 11px; border-radius: 9px; background: var(--danger-soft); color: var(--danger); font-size: 12px; }
+.price-edit-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+@media (max-width: 720px) {
+  .price-edit-actions .btn { flex: 1 1 auto; }
+  .price-edit-summary { flex-direction: column; }
+}

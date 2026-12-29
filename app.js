@@ -613,6 +613,8 @@ function requestRow(row) {
   const unit = row.unit || row.offers[row.cheapestSupplierId]?.unit || '';
   const separateQty = Math.min(Number(row.separateQty) || 0, row.qty || 0);
   const hasSeparate = separateQty > 0;
+  const resolvedOffer = row.resolvedSupplierId ? row.offers[row.resolvedSupplierId] : null;
+  const priceOverridden = resolvedOffer?.priceOverridden === true;
   const search = row.name.toLowerCase().replace(/ё/g, 'е');
   const conversionNotes = Object.entries(row.offers || {})
     .filter(([, offer]) => offer.converted)
@@ -635,7 +637,14 @@ function requestRow(row) {
         <select class="supplier-select" data-supplier-select aria-label="Поставщик: ${esc(row.name)}" ${linkedCount ? '' : 'disabled'}>${supplierOptions(row)}</select>
       </td>
       <td class="col-price">
-        ${row.price !== null ? `<div class="price-value">${unitPrice(row.price)} ₽</div><span class="price-unit">за ${esc(unit)}</span>` : '<span class="muted">—</span>'}
+        ${row.price !== null ? `
+          <div class="price-value ${priceOverridden ? 'price-value-manual' : ''}">${unitPrice(row.price)} ₽</div>
+          <span class="price-unit">за ${esc(unit)}</span>
+          ${priceOverridden ? `<div class="price-manual-note"><span class="price-manual-badge" title="Цена изменена вручную — не из прайса">Ручная цена</span>${resolvedOffer.originalPrice !== undefined && resolvedOffer.originalPrice !== null ? `<span class="price-old" title="Цена из прайса до ручной правки">по прайсу: ${unitPrice(resolvedOffer.originalPrice)} ₽</span>` : ''}</div>` : ''}
+          <div class="price-edit-links">
+            <button type="button" class="btn-link price-edit-link" data-action="edit-price" data-product-id="${esc(row.productId)}" title="${priceOverridden ? 'Изменить ручную цену' : 'Указать цену вручную'}">${priceOverridden ? 'Изменить' : 'Своя цена'}</button>
+            ${priceOverridden ? `<button type="button" class="btn-link btn-link-danger" data-action="reset-price" data-product-id="${esc(row.productId)}" title="Вернуть цену из прайса">Сбросить</button>` : ''}
+          </div>` : '<span class="muted">—</span>'}
       </td>
       <td class="col-total">${hasQty ? `<span class="line-total">${money(row.lineTotal)} ₽</span>` : '<span class="muted">—</span>'}</td>
       <td class="col-action">
@@ -2027,6 +2036,129 @@ function openAllocationReport() {
         </div>
       </div>
     </div>`;
+}
+
+function closePriceEdit() {
+  const root = $('#price-edit-root');
+  if (root) root.innerHTML = '';
+}
+
+function priceEditTarget(productId) {
+  const row = state.data?.plan?.rows?.find((candidate) => candidate.productId === productId);
+  const supplierId = row?.resolvedSupplierId || null;
+  const offer = supplierId ? row.offers?.[supplierId] : null;
+  return { row, supplierId, offer };
+}
+
+function openPriceEdit(productId) {
+  const { row, supplierId, offer } = priceEditTarget(productId);
+  const root = $('#price-edit-root');
+  if (!root) return;
+  if (!row || !supplierId || !offer) {
+    toast('Сначала выберите поставщика с ценой в прайсе.', 'error');
+    return;
+  }
+  const supplier = supplierById(supplierId);
+  const unit = row.unit || offer.unit || '';
+  const basePrice = offer.priceOverridden ? offer.originalPrice : offer.price;
+  const initialPrice = offer.priceOverridden ? offer.price : basePrice;
+  root.innerHTML = `
+    <div class="modal-backdrop" data-action="price-edit-backdrop">
+      <div class="modal price-edit-modal" role="dialog" aria-modal="true" aria-labelledby="price-edit-title" data-product-id="${esc(productId)}" data-supplier-id="${esc(supplierId)}">
+        <div class="modal-head">
+          <div><p class="eyebrow">Ручная цена</p><h2 id="price-edit-title">${esc(row.name)}</h2></div>
+          <button type="button" class="modal-close" data-action="price-edit-close" aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-note">Поставщик: <strong>${esc(supplier?.name || supplierId)}</strong> · цена за 1 ${esc(unit)}.</p>
+          <div class="price-edit-summary">
+            <div class="price-edit-total"><span>По прайсу</span><strong>${unitPrice(basePrice)} ₽</strong></div>
+            ${offer.priceOverridden ? `<div class="price-edit-total is-manual"><span>Сейчас вручную</span><strong>${unitPrice(offer.price)} ₽</strong></div>` : ''}
+          </div>
+          <label class="price-edit-field" for="price-edit-input"><span>Новая цена за 1 ${esc(unit)}</span><input id="price-edit-input" type="number" min="0.01" step="0.01" inputmode="decimal" value="${esc(String(initialPrice))}" autocomplete="off"></label>
+          <p class="allocation-why price-edit-why">${icon('help')}<div>Цена сохранится в облаке и будет применяться в расчёте, суммах, подборе распределения и на других устройствах после обновления. Цена в самом прайсе не меняется. При загрузке нового прайса этого поставщика ручная цена сбрасывается.</div></p>
+          <p class="price-edit-error" id="price-edit-error" hidden></p>
+          <div class="price-edit-actions">
+            ${offer.priceOverridden ? `<button type="button" class="btn btn-ghost btn-small price-edit-reset" data-action="price-edit-reset">Вернуть цену прайса</button>` : ''}
+            <button type="button" class="btn btn-secondary" data-action="price-edit-close">Отмена</button>
+            <button type="button" class="btn btn-primary" data-action="price-edit-save">Сохранить цену</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  const input = $('#price-edit-input');
+  input?.focus();
+  input?.select();
+  input?.addEventListener('input', () => {
+    const errorBox = $('#price-edit-error');
+    if (errorBox) errorBox.hidden = true;
+  });
+}
+
+async function savePriceEdit(button) {
+  const modal = button.closest('.price-edit-modal');
+  if (!modal) return;
+  const { productId, supplierId } = modal.dataset;
+  const input = $('#price-edit-input');
+  const errorBox = $('#price-edit-error');
+  const raw = String(input?.value || '').trim().replace(',', '.');
+  const price = raw === '' ? NaN : Number(raw);
+  if (!Number.isFinite(price) || price <= 0 || price > 10_000_000) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = 'Введите положительную цену до 10 000 000 ₽.';
+    }
+    input?.focus();
+    return;
+  }
+  if (errorBox) errorBox.hidden = true;
+  button.disabled = true;
+  try {
+    const response = await api(`/api/catalog/${encodeURIComponent(productId)}/prices/${encodeURIComponent(supplierId)}`, {
+      method: 'POST',
+      body: { price: raw },
+    });
+    state.data = response.state;
+    closePriceEdit();
+    render();
+    const result = response.result || {};
+    if (result.manual) {
+      toast(`Ручная цена сохранена: ${unitPrice(result.price)} ₽. Она будет использоваться в расчёте и на других устройствах.`);
+    } else {
+      toast('Цена совпадает с прайсом — ручная цена не установлена.');
+    }
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message || 'Не удалось сохранить цену.';
+    }
+    button.disabled = false;
+  }
+}
+
+async function resetPriceOverride(productId, supplierId = null, button = null) {
+  const target = priceEditTarget(productId);
+  const resolvedSupplierId = supplierId || target.supplierId;
+  const offer = target.row && resolvedSupplierId ? target.row.offers?.[resolvedSupplierId] : null;
+  if (!target.row || !resolvedSupplierId || !offer?.priceOverridden) {
+    toast('Ручная цена уже снята — используется цена прайса.', 'error');
+    closePriceEdit();
+    render();
+    return;
+  }
+  const supplier = supplierById(resolvedSupplierId);
+  if (!window.confirm(`Вернуть цену из прайса для «${target.row.name}» у поставщика «${supplier?.name || resolvedSupplierId}»? Ручная цена ${unitPrice(offer.price)} ₽ будет удалена.`)) return;
+  if (button) button.disabled = true;
+  try {
+    const response = await api(`/api/catalog/${encodeURIComponent(productId)}/prices/${encodeURIComponent(resolvedSupplierId)}`, { method: 'DELETE' });
+    state.data = response.state;
+    closePriceEdit();
+    render();
+    toast(`Ручная цена снята — снова используется цена прайса: ${unitPrice(response.state?.plan?.rows?.find((row) => row.productId === productId)?.price ?? offer.originalPrice)} ₽.`);
+  } catch (error) {
+    toast(error.message, 'error');
+    if (button) button.disabled = false;
+  }
 }
 
 async function runAutoLink() {
@@ -3518,6 +3650,25 @@ document.addEventListener('click', async (event) => {
     if (event.target === actionButton) closeAllocationReport();
     return undefined;
   }
+  if (action === 'edit-price') {
+    openPriceEdit(actionButton.dataset.productId);
+    return undefined;
+  }
+  if (action === 'price-edit-save') return savePriceEdit(actionButton);
+  if (action === 'price-edit-close') {
+    closePriceEdit();
+    return undefined;
+  }
+  if (action === 'price-edit-backdrop') {
+    if (event.target === actionButton) closePriceEdit();
+    return undefined;
+  }
+  if (action === 'price-edit-reset') {
+    const modal = actionButton.closest('.price-edit-modal');
+    if (modal) return resetPriceOverride(modal.dataset.productId, modal.dataset.supplierId, actionButton);
+    return undefined;
+  }
+  if (action === 'reset-price') return resetPriceOverride(actionButton.dataset.productId, null, actionButton);
   if (action === 'autolink') return runAutoLink();
   if (action === 'remove-product') return removeProductFromRequest(actionButton.dataset.productId);
   if (action === 'add-offer-to-request') {
@@ -3784,6 +3935,10 @@ document.addEventListener('input', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('#price-edit-root')?.innerHTML.trim()) {
+    closePriceEdit();
+    return;
+  }
   if (event.key === 'Escape' && $('#allocation-report-root')?.innerHTML.trim()) {
     closeAllocationReport();
     return;

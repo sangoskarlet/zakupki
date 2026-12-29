@@ -741,6 +741,7 @@ function renderPurchase() {
       <div class="section-actions">
         <button class="btn btn-primary" data-action="photo-fill" data-kind="vegetables">${icon('image')} Заполнить по фото</button>
         <button class="btn btn-secondary" data-action="autolink">${icon('refresh')} Автосвязать</button>
+        <button class="btn btn-secondary" data-action="clear-request-qty" ${withQty ? '' : 'disabled'} title="Обнулить количества всех позиций заявки. Строки, поставщики, связи и ручные цены сохранятся.">${icon('trash')} Очистить количества</button>
         ${undoCount ? `<button class="btn btn-secondary" data-action="undo-suggest" title="Вернуть поставщиков, выбранных до последнего распределения">${icon('refresh')} Отменить распределение</button>` : ''}
         ${hasAllocationReport ? `<button class="btn btn-secondary" data-action="allocation-report" title="Показать, какие позиции и поставщики изменились после подбора">${icon('list')} Что изменилось</button>` : ''}
         <button class="btn btn-secondary" data-action="suggest">${icon('sliders')} Подобрать распределение</button>
@@ -1895,6 +1896,29 @@ async function undoAllocation() {
     } else {
       toast('Отменять нечего — распределение уже неактуально.');
     }
+  } catch (error) {
+    toast(error.message, 'error');
+    render();
+  }
+}
+
+async function clearRequestQuantities() {
+  const active = (state.data.plan.rows || []).filter((row) => Number(row.qty) > 0).length;
+  if (!active) {
+    toast('В заявке нет количеств для очистки.');
+    return;
+  }
+  if (!window.confirm(`Очистить количества во всех позициях заявки?\n\nБудет обнулено ${active} поз. Строки, выбранные поставщики, связи и ручные цены сохранятся.`)) return;
+  const button = $('[data-action="clear-request-qty"]');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('loading-dots');
+  }
+  try {
+    const response = await api('/api/request/clear-quantities', { method: 'POST' });
+    state.data = response.state;
+    render();
+    toast(`Количества очищены: ${response.result?.cleared ?? active} поз. Строки и поставщики сохранены.`);
   } catch (error) {
     toast(error.message, 'error');
     render();
@@ -3636,6 +3660,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'scan') return scanFolder();
   if (action === 'alcohol-scan') return scanAlcoholFolder();
   if (action === 'suggest') return suggestAllocation();
+  if (action === 'clear-request-qty') return clearRequestQuantities();
   if (action === 'delete-price') return deletePriceSnapshot(actionButton.dataset.supplierId, actionButton);
   if (action === 'undo-suggest') return undoAllocation();
   if (action === 'allocation-report') {
